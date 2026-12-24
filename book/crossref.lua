@@ -1,3 +1,5 @@
+local chapter_links = dofile(pandoc.path.join({pandoc.path.directory(PANDOC_SCRIPT_FILE), '..', 'book_chapter_links.lua'}))
+
 -- crossref.lua — internal cross-reference links for the book.
 --
 -- Keeps the existing manual numbering (图N-M, 第N章) but turns every in-text
@@ -47,6 +49,8 @@ local function linkify(text)
 end
 
 return {
+  { Pandoc = chapter_links.collect },
+  { Link = chapter_links.Link },
   {
     traverse = 'topdown',
 
@@ -54,6 +58,10 @@ return {
       if el.level == 1 and not el.classes:includes('unnumbered') then
         chap = chap + 1
         el.content:insert(pandoc.RawInline('latex', '\\label{' .. chap_label(chap) .. '}'))
+      elseif el.level == 1 and el.classes:includes('unnumbered') then
+        local title = pandoc.utils.stringify(el)
+        local running = title:match('^后记') and '后记' or title
+        return {el, pandoc.RawBlock('latex', '\\markboth{' .. running .. '}{' .. running .. '}')}
       end
       return el
     end,
@@ -83,5 +91,5 @@ return {
         return linkify(el.text)
       end
     end,
-  }
+  },
 }

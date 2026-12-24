@@ -1,4 +1,6 @@
 import { availableChapters } from '../src/lib/available-chapters.mjs';
+import { availableDocuments, documentPath, documentTitle } from '../src/lib/reader-documents.mjs';
+import { appendixSource, chapterLinks, expectedAppendixLinks } from './appendix-links.mjs';
 import { figurePaths } from '../src/lib/figure-paths.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,6 +8,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
+const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const source = readFileSync(
   new URL('../../book-en/chapter1.md', import.meta.url),
@@ -21,19 +24,28 @@ const editions = Object.entries(editionData).map(([lang, edition]) => ({
 const pages = editions.flatMap((edition) =>
   [
     edition.home,
-    ...availableChapters.map((number) =>
-      edition.chapter.replace('chapter1', `chapter${number}`),
-    ),
+    ...availableDocuments.map((document) => documentPath(edition, document)),
   ].map((route) => ({
     route,
     html: readFileSync(join(dist, route, 'index.html'), 'utf8'),
   })),
 );
-const chapter = pages[1].html;
+const chapter = pages.find(({ route }) => route === editionData.en.chapter).html;
 const article = chapter.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)?.[1];
 assert.ok(article, 'The complete chapter must be rendered in an article.');
 const count = (html, tag) =>
   [...html.matchAll(new RegExp(`<${tag}\\b`, 'g'))].length;
+// An edition follows the 3.0 manuscript once it ships the redrawn figures.
+// Deriving this from the files lets each translation move to 3.0 on its own.
+const usesRevisedManuscript = ({ directory }) =>
+  existsSync(join(repositoryRoot, directory, 'images', 'revised', 'fig5-1.svg'));
+const decode = (html) =>
+  html
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&');
 const ids = (html) =>
   new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 const displayMathCount = (markdown) => {
@@ -67,12 +79,14 @@ test('Chapter 1 retains its sections, code, tables, figures, and footnotes', () 
   const footnotes = [...source.matchAll(/^\s*(?:>\s*)?\[\^([^\]]+)\]:/gm)].map(
     (match) => match[1],
   );
-  assert.equal(footnotes.length, 9);
-  for (const note of footnotes)
-    assert.ok(
-      ids(article).has(`user-content-fn-${note}`),
-      `Missing footnote ${note}`,
-    );
+  assert.ok(footnotes.length > 0, 'Chapter 1 includes source citations.');
+  const renderedFootnotes = [...ids(article)].filter((id) =>
+    id.startsWith('user-content-fn-'),
+  );
+  assert.deepEqual(
+    renderedFootnotes.sort(),
+    footnotes.map((note) => `user-content-fn-${note}`).sort(),
+  );
   assert.match(article, /Thought Questions/);
   assert.match(article, /Contextual adaptation/);
 });
@@ -226,21 +240,21 @@ test('Chinese footnotes keep separate citation URLs and translated navigation', 
         `Merged or punctuated citation: ${href}`,
       );
     }
-    for (const url of [
-      'https://manus.im/blog/manus-sandbox',
-      'https://manus.im/blog/manus-google-drive-connector',
-      'https://manus.im/blog/manus-my-computer-desktop',
-      'https://github.com/openclaw/openclaw',
-      'https://docs.openclaw.ai/tools',
-      'https://adk.dev/workflows/',
+    // Both Chinese editions now follow the 3.0 text, which cites sources by name.
+    const footnotes = html.match(/<section[^>]*data-footnotes[^>]*>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(footnotes, `${edition.lang} chapter renders its footnotes`);
+    for (const source of [
+      'Google Drive Connector',
+      edition.lang === 'zh-CN' ? 'OpenClaw 官方仓库' : 'OpenClaw 官方儲存庫',
+      'We Are Entering the Graph Engineering Phase',
     ])
-      assert.ok(html.includes(`href="${url}"`));
+      assert.ok(footnotes.includes(source), source);
   }
 });
 
-test('All 15 maintained editions have complete UI catalogs and isolated browser messages', () => {
-  assert.equal(editions.length, 15);
-  assert.equal(pages.length, editions.length * (availableChapters.length + 1));
+test('All 16 editions have complete UI catalogs and isolated browser messages', () => {
+  assert.equal(editions.length, 16);
+  assert.equal(pages.length, editions.length * (availableDocuments.length + 1));
   const catalogs = Object.fromEntries(
     editions.map(({ lang }) => [
       lang,
@@ -282,14 +296,11 @@ test('Arabic citation punctuation stays outside links', () => {
       `Punctuation absorbed into URL: ${href}`,
     );
   }
-  for (const href of [
-    'https://www.drjoshcsimmons.com/writing/we-are-entering-the-graph-engineering-phase',
-    'https://x.com/steipete/status/2078277297791189132',
-    'https://docs.langchain.com/oss/python/langgraph/overview',
-    'https://learn.microsoft.com/en-us/agent-framework/workflows/',
-  ]) {
-    assert.ok(html.includes(`href="${href}"`));
-  }
+  // The 3.0 text cites its sources by name in footnotes rather than as links.
+  const footnotes = html.match(/<section[^>]*data-footnotes[^>]*>([\s\S]*?)<\/section>/)?.[1];
+  assert.ok(footnotes, 'Arabic chapter renders its footnotes');
+  for (const source of ['Google Drive Connector', 'OpenClaw', 'We Are Entering the Graph Engineering Phase'])
+    assert.ok(footnotes.includes(source), source);
 });
 
 test('Chapter 1 language section links resolve and round-trip across editions', () => {
@@ -346,7 +357,11 @@ test('Chapter 2 preserves all editions, figures, outlines, and chapter isolation
     );
     const content = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)[1];
     assert.equal(count(content, 'img'), 17, edition.lang);
-    assert.equal(count(content, 'h3'), 32, edition.lang);
+    assert.equal(
+      count(content, 'h3'),
+      (markdown.match(/^### /gm) ?? []).length,
+      edition.lang,
+    );
     assert.ok(
       html.includes(
         `data-chapter-key="ai-agents-in-depth:${edition.lang}:chapter2"`,
@@ -380,7 +395,7 @@ test('Chapter 2 preserves all editions, figures, outlines, and chapter isolation
     );
     assert.ok(Object.keys(mappings).length >= 40);
     for (const translations of Object.values(mappings)) {
-      assert.equal(Object.keys(translations).length, 15);
+      assert.equal(Object.keys(translations).length, editions.length);
       for (const target of editions) {
         const targetHtml = readFileSync(
           join(
@@ -405,7 +420,7 @@ test('Chapter 2 visual replacements preserve originals and highlight teaching ex
   );
   assert.equal(
     [...html.matchAll(/data-language="agent-instructions"/g)].length,
-    2,
+    1,
   );
   assert.ok(
     html.includes('color:#9DA7B3'),
@@ -512,6 +527,7 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
         'utf8',
       );
       const article = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)[1];
+      const revised = usesRevisedManuscript(edition);
       const code = [],
         inlineCode = [],
         headings = [],
@@ -559,15 +575,15 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
       if (chapterNumber === 5) {
         assert.equal(
           (article.match(/data-language="book-example"/g) || []).length,
-          1,
+          revised ? 0 : 1,
           edition.lang,
         );
         assert.equal(
           (article.match(/data-language="python"/g) || []).length,
-          1,
+          revised ? 2 : 1,
           edition.lang,
         );
-        assert.equal(count(article, 'table'), 1, edition.lang);
+        assert.equal(count(article, 'table'), revised ? 3 : 1, edition.lang);
         for (const [, id] of markdown.matchAll(/^\[\^([^\]]+)\]:/gm))
           assert.ok(
             ids(article).has(`user-content-fn-${id}`),
@@ -585,7 +601,7 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
           1,
           edition.lang,
         );
-        assert.equal(count(article, 'table'), 5, edition.lang);
+        assert.equal(count(article, 'table'), revised ? 8 : 5, edition.lang);
         for (const level of [2, 4]) {
           const expected = [
             ...markdown.matchAll(new RegExp(`^#{${level}}\\s+`, 'gm')),
@@ -605,17 +621,17 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
       if (chapterNumber === 7) {
         assert.equal(
           (article.match(/data-language="book-evaluation"/g) || []).length,
-          2,
+          revised ? 0 : 2,
           edition.lang,
         );
         assert.equal(
           (article.match(/data-language="jsonc"/g) || []).length,
-          1,
+          revised ? 0 : 1,
           edition.lang,
         );
         assert.equal(
           (article.match(/data-language="yaml"/g) || []).length,
-          1,
+          revised ? 0 : 1,
           edition.lang,
         );
         assert.equal(
@@ -623,7 +639,7 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
           1,
           edition.lang,
         );
-        assert.equal(count(article, 'table'), 6, edition.lang);
+        assert.equal(count(article, 'table'), revised ? 11 : 6, edition.lang);
         for (const level of [2, 4]) {
           const expected = [
             ...markdown.matchAll(new RegExp(`^#{${level}}\\s+`, 'gm')),
@@ -678,7 +694,7 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
           );
         }
         const notes = [...markdown.matchAll(/^\[\^([^\]]+)\]:/gm)];
-        assert.equal(notes.length, 26, edition.lang);
+        assert.equal(notes.length, revised ? 29 : 26, edition.lang);
         for (const [, id] of notes)
           assert.ok(
             ids(article).has(`user-content-fn-${id}`),
@@ -699,9 +715,9 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
         }
       }
       if (chapterNumber === 10) {
-        assert.equal(code.length, 5, edition.lang);
+        assert.equal(code.length, revised ? 1 : 5, edition.lang);
         assert.equal(images.length, 11, edition.lang);
-        assert.equal(count(article, 'table'), 4, edition.lang);
+        assert.equal(count(article, 'table'), revised ? 5 : 4, edition.lang);
         assert.equal(count(article, 'figure'), 11, edition.lang);
         assert.equal(count(article, 'figcaption'), 11, edition.lang);
         for (const level of [2, 4]) {
@@ -721,9 +737,9 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
           );
         }
         for (const [language, expected] of [
-          ['book-interaction', 1],
-          ['python', 3],
-          ['javascript', 1],
+          ['book-interaction', revised ? 0 : 1],
+          ['python', revised ? 1 : 3],
+          ['javascript', revised ? 0 : 1],
         ]) {
           assert.equal(
             (
@@ -749,19 +765,20 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
         }
       }
       if (edition.lang === 'en' && chapterNumber === 3) {
+        // Counts follow the 3.0 text: two transcript examples, five Python
+        // listings, and no standalone viking:// directory tree.
         assert.equal(
           (article.match(/data-language="book-example"/g) || []).length,
-          3,
+          2,
         );
         assert.equal(
           (article.match(/data-language="book-tree"/g) || []).length,
-          1,
+          0,
         );
         assert.equal(
           (article.match(/data-language="python"/g) || []).length,
           5,
         );
-        assert.ok(article.includes('Python-style pseudocode'));
       }
       assert.equal(count(article, 'img'), images.length, edition.lang);
       assert.equal(count(article, 'h3'), headings.length, edition.lang);
@@ -789,7 +806,7 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
       assert.ok(pager, `Missing chapter navigation in ${edition.lang}`);
       if (chapterNumber === 10) {
         assert.ok(
-          pager.includes(`href="${edition.home}#contents"`),
+          pager.includes(`href="${documentPath(edition, 'afterword')}"`),
           edition.lang,
         );
         assert.ok(!html.includes('chapter11'), edition.lang);
@@ -832,10 +849,29 @@ for (const chapterNumber of [3, 4, 5, 6, 7, 8, 9, 10])
 
 test('Chapter 5 architecture banner fits its web canvas in every edition', () => {
   for (const edition of editions) {
-    const paths = figurePaths(edition.directory, 'images/fig5-1.svg');
+    const revised = usesRevisedManuscript(edition);
+    const image = revised ? 'images/revised/fig5-1.svg' : 'images/fig5-1.svg';
+    const paths = figurePaths(edition.directory, image);
     for (const theme of ['light', 'dark']) {
       const svg = readFileSync(join(dist, paths[theme]), 'utf8');
       const [, width, height] = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
+      if (revised) {
+        const original = readFileSync(join(dist, paths.original), 'utf8');
+        // Chinese draws labels as outlined glyphs; translations use live text.
+        const labels = (source) =>
+          [
+            ...source.matchAll(
+              /<g aria-label="([^"]+)"|<(?:text|tspan)\b[^>]*>([^<]+)<\/(?:text|tspan)>/g,
+            ),
+          ].map((match) => match[1] ?? match[2]);
+        assert.ok(labels(original).length > 0);
+        assert.deepEqual(labels(svg), labels(original));
+        assert.equal(
+          svg.match(/viewBox="[^"]+"/)[0],
+          original.match(/viewBox="[^"]+"/)[0],
+        );
+        continue;
+      }
       const banner = [
         ...svg.matchAll(
           /<foreignObject x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)">([\s\S]*?)<\/foreignObject>/g,
@@ -844,6 +880,107 @@ test('Chapter 5 architecture banner fits its web canvas in every edition', () =>
       assert.ok(banner, `${edition.lang} architecture banner`);
       assert.ok(Number(banner[1]) + Number(banner[3]) < Number(width));
       assert.ok(Number(banner[2]) + Number(banner[4]) + 16 < Number(height));
+    }
+  }
+});
+
+test('Every edition reads preface → chapters → afterword → updates appendix', async () => {
+  for (const edition of editions) {
+    const sources = Object.fromEntries(
+      availableDocuments.map((document) => {
+        const file = new URL(
+          `../../${edition.directory}/${document}${edition.suffix}.md`,
+          import.meta.url,
+        );
+        return [document, readFileSync(file, 'utf8')];
+      }),
+    );
+    const afterword = sources.afterword;
+    // The appendix is the afterword's final section, not its own page or file.
+    const appendixHeading = [...afterword.matchAll(/^## .+$/gm)].at(-1)[0]
+      .replace(/^## /, '')
+      .replace(/\s*\{\.unnumbered\}\s*$/, '');
+    const afterwordPath = documentPath(edition, 'afterword');
+    const afterwordHtml = pages.find((page) => page.route === afterwordPath).html;
+
+    for (const document of availableDocuments) {
+      const route = documentPath(edition, document);
+      const html = pages.find((page) => page.route === route).html;
+      const title = documentTitle(sources[document]);
+      assert.equal(
+        decode(html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)[1]).replace(/<[^>]+>/g, ''),
+        title,
+        `${edition.lang} ${document} title`,
+      );
+      assert.ok(
+        html.includes(`data-chapter-key="ai-agents-in-depth:${edition.lang}:${document}"`),
+        `${edition.lang} ${document} reading key`,
+      );
+      // The catalog follows the printed order, and the current page is the
+      // only active entry. The updates appendix is always the last catalog row.
+      const catalog = html.match(
+        /<nav class="chapter-navigation"[\s\S]*?<\/nav>/,
+      )[0];
+      const rows = [...catalog.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(([, href]) => href);
+      const expected = availableDocuments.map((id) => documentPath(edition, id));
+      assert.deepEqual(
+        rows.slice(0, -1),
+        expected,
+        `${edition.lang} ${document} table of contents order`,
+      );
+      assert.ok(rows.at(-1).startsWith(`${afterwordPath}#`), `${edition.lang} appendix entry`);
+      assert.equal(catalog.match(/\bclass="active"/g)?.length, 1, `${edition.lang} ${document} active row`);
+
+      // Prev/next follows the printed sequence, and every target exists.
+      const pager = html.match(
+        /<nav class="chapter-pager"[\s\S]*?<\/nav>/,
+      )[0];
+      const targets = [...pager.matchAll(/href="([^"]+)"/g)].map(([, href]) => href);
+      const index = availableDocuments.indexOf(document);
+      assert.equal(targets[0], index === 0 ? edition.home : documentPath(edition, availableDocuments[index - 1]), `${edition.lang} ${document} previous`);
+      assert.equal(
+        targets[1],
+        index === availableDocuments.length - 1
+          ? `${edition.home}#contents`
+          : documentPath(edition, availableDocuments[index + 1]),
+        `${edition.lang} ${document} next`,
+      );
+    }
+
+    // The appendix TOC entry uses its translated heading and exact heading
+    // occurrence slug, and every chapter link in the appendix resolves there.
+    const expectedLinks = await expectedAppendixLinks(edition);
+    const appendixRow = pages
+      .find((page) => page.route === documentPath(edition, 'introduction'))
+      .html.match(/<nav class="chapter-navigation"[\s\S]*?<\/nav>/)[0]
+      .match(/<a\b[^>]*href="[^"]*#([^"]+)"/)[1];
+    assert.ok(
+      ids(afterwordHtml).has(decodeURIComponent(appendixRow)),
+      `${edition.lang} appendix heading anchor`,
+    );
+    const appendixText = appendixSource(edition).text;
+    const appendixTitle = appendixHeading
+      .replaceAll('&', '&amp;')
+      .replaceAll("'", '&#39;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+    assert.ok(afterwordHtml.includes(appendixTitle), `${edition.lang} appendix title`);
+    const links = chapterLinks(appendixText);
+    assert.equal(links.length, 17, `${edition.lang} appendix chapter links`);
+    for (const [index, link] of links.entries()) {
+      const target = expectedLinks[index];
+      const targetRoute = documentPath(edition, target.document);
+      const targetHtml = pages.find((page) => page.route === targetRoute).html;
+      assert.ok(
+        ids(targetHtml).has(decodeURIComponent(target.slug)),
+        `${edition.lang} appendix ${link.url} must land on ${target.url}`,
+      );
+      assert.ok(
+        afterwordHtml.includes(
+          `href="${documentPath(edition, target.document)}#${encodeURIComponent(target.slug)}"`,
+        ),
+        `${edition.lang} appendix ${link.url} not rewritten`,
+      );
     }
   }
 });

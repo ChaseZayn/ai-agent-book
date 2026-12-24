@@ -1,5 +1,289 @@
 # KV Cache Demonstration / KV Cache 与错误上下文管理模式
 
+两轮请求大部分内容相同，第二轮为什么有时仍然很慢？本实验从消息组织方式入手，观察缓存能否复用，以及看似无关的上下文改动怎样影响成本。
+
+[English](#english)
+
+建议按以下顺序阅读：[理解问题与方法](#learning-0) → [准备环境与输入](#learning-1) → [按照步骤完成实验](#learning-2) → [分析结果与形成判断](#learning-3) → [阅读实现与继续探索](#learning-4) → [排查问题与查阅资料](#learning-5)。
+
+<a id="learning-0"></a>
+
+## 理解问题与方法
+
+因果模型在生成后续词元时可以复用前缀的计算。若每轮都改写前面的系统消息、重排工具定义或移动历史窗口，原来相同的前缀就可能变短。缓存复用关注的是实际输入序列，而不是两段文字在人看来是否意思相同。
+
+### 概述
+
+用带本地文件系统工具的 ReAct Agent，展示 **KV（Key-Value）Cache** 在六种上下文组织模式（一组稳定基线、五组改动对照）下的利用率差异。看似无害的改动可能让缓存失效，显著拖慢延迟并推高成本。
+
+默认模型：Moonshot Kimi 系列（默认 `kimi-k2.6`），标准 OpenAI 工具调用格式。
+
+> **怎样选模型。** 六组归档用的是 `kimi-k2.6`。代码对 Kimi 推理模型使用 `temperature=1`，并处理服务返回的 `reasoning_content`。实验依赖用量统计中的 `cached_tokens`；旧版 `moonshot-v1-*` 不提供这一指标。换模型时先看一条真实回复里有哪些统计字段。服务未报告的用量，应和明确报告为零的用量分开看。
+
+#### 什么是 KV Cache？
+
+KV Cache 存储注意力机制中的键值对。对话上下文稳定时，可复用这些缓存值，显著减少计算并改善 TTFT（首 token 延迟）。
+
+### 功能
+
+- ReAct Agent + 标准 OpenAI 工具调用
+- 安全本地工具：`read_file`、`find`、`grep`
+- 工具失败以结果回传并继续执行
+- 六种模式：稳定基线 + 五组改动对照
+- 指标：每次请求等待完整回复的时间、任务总耗时、缓存命中与未命中次数、token 用量
+- 离线对比报告（`--report`）从已保存 JSON 生成——无需 API Key
+- 通过 `--cache-price-ratio` 做成本示意
+- 详细日志与智能收尾（无工具调用即视为最终答案）
+
+### 实现模式
+
+#### 1. 稳定基线（`correct`）
+全程稳定上下文：固定系统提示、一致工具顺序、稳定消息格式、无无谓上下文改动。
+
+#### 2. 动态系统提示（`dynamic_system`）
+每次请求更新系统消息中的时间戳，比较变化点前后的缓存复用情况。
+
+#### 3. 打乱工具列表（`shuffled_tools`）
+每次随机调整工具顺序，检查序列变化对共同前缀的影响。
+
+#### 4. 动态用户资料（`dynamic_profile`）
+每轮更新用户额度，检查动态资料的位置与缓存命中范围。
+
+#### 5. 滑动窗口（`sliding_window`）
+保留最近六条历史消息，并回退到完整工具调用对的边界；检查历史裁剪对状态与缓存的影响。
+
+#### 6. 纯文本格式（`text_format`）
+将历史转为文本摘要，检查角色与调用关联的变化，以及任务执行和缓存结果。
+
+### 关键实现细节
+
+缓存复用取决于服务实际接收的序列。重新创建 Python 消息列表本身不会改变 token 前缀；消息内容、顺序、角色或工具序列化发生变化，才会影响对应位置之后的匹配。
+
+稳定基线持续追加 assistant/tool 消息；其他模式在下一轮构造请求时应用各自的变化。正式六组记录中，各配置仍有缓存命中。比较时同时检查 `cached_tokens`、输入规模与轨迹；程序的 `success` 表示生成最终回复，任务正确性需要另外检查。
+
+### 计时输出示例（沿用程序字段名）
+
+先看 [agent.py](agent.py) 在哪里启动和停止计时：它在发起非流式请求前读时钟，在拿到整份回复后再次读时钟。下面的 `TTFT` 是程序沿用的标签，实际量到的是这次请求等待完整回复的时间。要测用户看到第一个 token 前等了多久，需要改用流式响应并记录首个输出 token 的到达时间。
+
+```
+📊 Performance Metrics:
+  • Time to First Token (TTFT): 0.823 seconds
+  • TTFT per iteration:
+      Iteration 1: 0.823s
+      Iteration 2: 0.234s (with cache)
+      ...
+  • TTFT Analysis:
+      First iteration: 0.823s
+      Last iteration: 0.192s
+      Average (after first): 0.203s
+      Improvement: 76.7%
+```
+
+### 架构
+
+```
+kv-cache/
+├── agent.py                # ReAct Agent + 各模式
+├── main.py                 # 实验入口 CLI
+├── tests/                  # 离线 pytest 回归测试
+│   └── manual/             # 真实 API 冒烟脚本，不被 pytest 收集
+├── requirements.txt
+├── README.md
+├── result_*.json           # 支持离线 --report 的保留结果
+└── kv_cache_demo.log
+```
+
+**组件：** `KVCacheAgent`、`LocalFileTools`、`KVCacheMode`、`AgentMetrics`。
+
+**错误处理：** 工具/参数错误以结果回传；失败后继续；拒绝根目录外访问。
+
+<a id="learning-1"></a>
+
+## 准备环境与输入
+
+想看各策略原来用了多少输入 token，直接用 `--report` 读取已保存的结果就够了。如果想知道改动消息顺序会怎样影响缓存，则需要配置模型服务，重新发起请求。
+
+### 安装
+
+```bash
+# 在仓库根目录使用统一的第 2 章环境
+uv sync --locked --python 3.12 --extra ch2
+
+# 切换目录前先激活环境：
+# macOS/Linux：
+source .venv/bin/activate
+# Windows PowerShell：.venv\Scripts\Activate.ps1
+# Windows cmd：.venv\Scripts\activate.bat
+
+# 未安装 uv 时可用 pip 兜底：
+# python -m pip install -e ".[ch2]"
+
+cd chapter2/kv-cache
+
+# 迁移期间仍支持单项目兼容路径：
+# python -m pip install -r requirements.txt
+
+# 到这里就可以重读书中使用的六份归档：
+python main.py --report --input 'result_*_20260718_kimi_k2_6.json'
+
+# 如果要重新运行模型，再配置凭据：
+cp env.example .env                  # 编辑 .env，填入 API Key
+# 或 export MOONSHOT_API_KEY="your-api-key-here"
+```
+
+> **通用回退（OpenRouter）**：未设置 `MOONSHOT_API_KEY` / `KIMI_API_KEY` 时，只要配置了 `OPENROUTER_API_KEY`，实验会自动改走 OpenRouter（`kimi-*` 会映射为 `moonshotai/kimi-k2`）。设置了 Moonshot key 时行为完全不变。
+
+### 进阶配置
+
+```bash
+export MOONSHOT_API_KEY="your-key"
+export LOG_LEVEL="DEBUG"  # INFO, WARNING, ERROR
+```
+
+可在 `agent.py` 扩展 `KVCacheMode`，并实现 `_get_system_prompt()` / `_get_tools()` / `_format_messages()`。
+
+<a id="learning-2"></a>
+
+## 按照步骤完成实验
+
+先用下方命令读取目录中已有的结果，不发模型请求。对照缓存命中和输入量，再阅读 `agent.py` 中不同模式怎样构造消息。需要重新测量时，按下文配置模型，在同一任务上分别运行正确模式和一种改动模式。
+
+### 用法
+
+#### 交互模式（默认）
+
+```bash
+python main.py
+# 菜单：1–6 模式，7 全部对比，0 退出
+```
+
+#### 命令行参数
+
+中文 `--help`：`python main.py --help`。主要参数：
+
+| 参数 | 说明 |
+|------|------|
+| `--mode MODE` | 单个策略（correct / dynamic_system / shuffled_tools / dynamic_profile / sliding_window / text_format） |
+| `--compare` | 依次运行全部策略并打印横向对比表（需要 API Key） |
+| `--report` | **离线**：从已保存的 `result_*.json` / `comparison_*.json` 生成对比表，**无需 API Key** |
+| `--input ...` | 配合 `--report` 指定结果文件 / 通配符 / 目录（默认扫描当前目录） |
+| `--model MODEL` | 默认 `kimi-k2.6`（会上报 `cached_tokens` 的同族模型亦可） |
+| `--output PATH` | 结果 JSON 路径（默认按模式 + 时间戳命名） |
+| `--cache-price-ratio R` | 缓存 token 相对正常 token 的计费比例示意（默认 `0.1`） |
+| `--task`, `--root-dir` | 自定义任务 / 文件工具根目录 |
+
+```bash
+python main.py --mode correct
+python main.py --mode sliding_window --model kimi-k2.6 --output run.json
+python main.py --compare
+python main.py --no-interactive --mode correct
+```
+
+#### 离线对比报告（无需 API Key）
+
+```bash
+python main.py --report
+python main.py --report --input result_correct_*.json result_text_format_*.json
+python main.py --report --cache-price-ratio 0.5
+```
+
+对比表包含缓存命中率、缓存比例、TTFT、总时间，以及示意性的可计费 token / 节省比例。兼容旧版 `AgentMetrics(...)` 字符串指标与新版 dict 格式。
+
+> `Bill.Tok` / `Save%` 是实测 token 与 `--cache-price-ratio` 的透明函数——仅作成本示意，非某一厂商报价。
+
+#### 自定义任务
+
+```bash
+python main.py --mode correct --task "Read all README files and summarize their contents"
+python main.py --mode correct --root-dir ../.. --task "Analyze the project structure"
+```
+
+### 测试与手动检查
+
+离线回归测试位于 `tests/`，不需要 API Key：
+
+```bash
+uv sync --locked --python 3.12 --extra ch2 --extra dev
+source .venv/bin/activate
+cd chapter2/kv-cache
+python -m pytest tests
+```
+
+需要真实 API 的冒烟脚本和演示位于 `tests/manual/`。这些文件使用
+`check_*.py` 或 `demo_*.py` 命名，因此不会被 pytest 默认收集：
+
+```bash
+MOONSHOT_API_KEY="your-key" python tests/manual/demo_quick.py
+MOONSHOT_API_KEY="your-key" python tests/manual/check_tool_calling.py
+MOONSHOT_API_KEY="your-key" python tests/manual/check_cache_invalidation.py
+MOONSHOT_API_KEY="your-key" python tests/manual/check_agent_error_recovery.py
+```
+
+<a id="learning-3"></a>
+
+## 分析结果与形成判断
+
+先比较稳定基线和工具重排两行。两次任务的输入总量只差一个 token，表里的命中率又同为 100%，为什么一组复用了 768 个 token，另一组却只有 256 个？要回答这个问题，先弄清两列百分数各自用什么作分母。
+
+### 把缓存命中与任务表现分开记录
+
+先检查两次请求是否共享完全相同的前缀，再看缓存相关的 token 统计、首个响应的等待时间与总耗时。不同服务可能采用不同的计费与缓存报告方式，因此下面的对比表需要连同实现模式一起读。一次更快的请求也可能受到网络和服务负载影响；重复运行并保留输入长度，才能更有把握地解释缓存的作用。
+
+### 指标说明
+
+**耗时。** 表中的 `1st TTFT` 是第一次请求等待完整回复的时间，`Avg TTFT` 是有计时记录的各次请求的平均值。总耗时还包括执行工具等开销。
+
+**缓存：** 缓存 token、命中、未命中、命中率。
+
+**Token：** 提示 / 补全 token；**缓存比例** = 来自缓存的 prompt token 占比。
+
+### 如何解释结果
+
+同时检查输入 token、缓存 token、迭代次数和实际轨迹。六组正式记录都有缓存命中，滑动窗口组在上限内未生成最终回复。时间戳之前的共同前缀仍可能复用，工具重排则会改变相应位置之后的序列。TTFT 还受生成过程、服务负载和网络影响，应与缓存指标结合分析。
+
+### 对比表（对本目录已保存结果执行 `--report`）
+
+一次 `--compare` 真实测得（`kimi-k2.6`，根目录为本文件夹，任务为查找 Python 文件 / 读 `main.py` + `agent.py` / 用 3 句话总结），再 `python main.py --report`：
+
+```
+Mode             Iters  1st TTFT   Avg TTFT   Total(s)   Prompt    Cached    Hit%    Cache%   Bill.Tok   Save%
+----------------------------------------------------------------------------------------------------------------
+correct          3      2.328      6.054      18.163     7,567     768       100.0   10.1     6,876      9.1
+dynamic_profile  3      2.206      5.986      17.962     7,652     768       100.0   10.0     6,961      9.0
+dynamic_system   3      2.497      8.085      24.260     7,639     768       100.0   10.1     6,948      9.0
+shuffled_tools   3      7.818      11.122     33.369     7,568     256       100.0   3.4      7,338      3.0
+sliding_window   5      2.234      3.649      14.704     2,224     1,510     100.0   67.9     865        61.1
+text_format      3      6.189      14.432     43.297     7,430     674       100.0   9.1      6,823      8.2
+```
+
+稳定基线输入 7,567 个 token，复用 768 个，`Cache%` 为 10.1%。重排组输入 7,568 个，复用 256 个，这一比例降至 3.4%。再看 `Hit%` 的分母：[报告程序](main.py) 用命中次数除以已记为命中或未命中的次数。两组各运行三轮，基线记为两次命中、零次未命中，重排组记为一次命中、零次未命中。所以两行都显示 100%。归档没有为其余各轮给出命中判定。
+
+基线的首次请求耗时约 2.3 秒，重排组约 7.8 秒，纯文本组的总耗时约为基线的 2.4 倍。这些数值包含模型生成回复的时间。若只想知道工具顺序对首 token 延迟有多大影响，可以在同一任务下固定消息、模型和生成设置，只改变工具顺序，多次记录首个输出 token 的到达时间。
+
+最后看[滑动窗口的原始记录](result_sliding_window_20260718_kimi_k2_6.json)。缓存占比最高，达到 67.9%（1,510 / 2,224），但 `success` 为假。工具清单列出三次查找 Python 文件，接着读取了两个文件，用户要求的三句话总结却没有交付。记录里有五次工具调用、四条请求耗时，无法从清单还原每次调用属于哪一轮。想解释为什么重复查找，应在下次实验中保存每轮实际发出的消息，检查前三次查找时模型分别能看到什么。
+
+### 用同一次运行估算两种价格下的输入费用
+
+稳定基线一共输入 7,567 个 token。假设缓存输入按普通输入单价的一折计费，未命中的 6,799 个按原价计，命中的 768 个折合 76.8 个普通输入 token。两者相加是 6,875.8，取整便是表里的 `Bill.Tok`（6,876）。与全部按原价计算相比，输入费用省了约 9.1%。这笔估算只覆盖输入；[归档](result_correct_20260718_kimi_k2_6.json)里另有 620 个输出 token，估算整次任务的费用时还要按输出单价计入。
+
+现在把缓存输入单价改成普通输入的一半，重读同一个文件：
+
+```bash
+python main.py --report --input result_correct_20260718_kimi_k2_6.json --cache-price-ratio 0.5
+```
+
+这次仍有 768 个 token 命中缓存，但它们折合 384 个普通输入 token。`Bill.Tok` 变为 7,183，输入费用节省约 5.1%。两次报告读的是同一份用量记录，改变价格假设就能得到不同的节省比例。
+
+### 检查自己的解释
+
+假设用户刚更新了额度。把新额度写在消息末尾，和回到系统提示里改写旧额度，哪一种能保留更长的共同前缀？先标出两次输入中第一个不同的 token，再想一想：即使前缀完全一致，还要从服务返回的哪个字段确认实际复用了多少 token？
+
+<a id="learning-4"></a>
+
+## 阅读实现与继续探索
+
+### 项目说明
+
 > Companion material for *AI Agents in Depth*, Chapter 2 — **Experiment 2-3 ★★: Common but harmful context management patterns**.  
 > 配套《深入理解 AI Agent》第 2 章 **实验 2-3 ★★：常见的错误上下文管理模式**。
 
@@ -7,11 +291,43 @@
 
 ---
 
+### KV Cache 最佳实践
+
+1. 系统提示保持稳定  
+2. 工具顺序固定  
+3. 前缀中避免计数器/额度/时间戳  
+4. 使用正确的消息结构  
+5. 优先保持连续性，慎用激进截断  
+6. 从设计上考虑缓存友好
+
+<a id="learning-5"></a>
+
+## 排查问题与查阅资料
+
+### 故障排除
+
+- **正确模式 TTFT 仍高：** 先区分整次请求耗时和首 token 延迟，再检查输入长度、回复长度与网络状况
+- **缓存命中为零：** 使用会上报 `cached_tokens` 的当前 Kimi 模型（非 `moonshot-v1-*`）；确认上下文确实稳定  
+- **工具执行错误：** 权限、路径在 root 内、文件可读
+
+### 参考
+
+- [Kimi API Documentation](https://platform.moonshot.cn/docs/api-reference)
+- [ReAct Pattern Paper](https://arxiv.org/abs/2210.03629)
+- [Transformer KV Cache Explanation](https://huggingface.co/docs/transformers/kv_cache)
+
+---
+
+## Notes / 说明
+
+- Saved `result_*.json` in this directory enable offline `--report` without spending API quota.  
+- 本目录随附的 `result_*.json` 支持离线 `--report`，无需消耗 API 额度。
+
 ## English
 
 ### Overview
 
-A ReAct agent with local filesystem tools that shows how **KV (Key-Value) cache** utilization changes under six implementation patterns—one correct and five incorrect. Small-looking changes can invalidate cache and hurt latency and cost.
+A ReAct agent with local filesystem tools that shows how **KV (Key-Value) cache** utilization changes under six implementation patterns—one stable baseline and five controlled changes. Small-looking changes can invalidate cache and hurt latency and cost.
 
 Default model: Moonshot Kimi family (default `kimi-k2.6`), OpenAI tool-calling format.
 
@@ -38,28 +354,25 @@ KV cache stores attention key-value pairs. When conversation context stays stabl
 Stable context: fixed system prompt, consistent tool order, stable message format, no unnecessary context churn.
 
 #### 2. Dynamic system prompt (`dynamic_system`)
-Adds a timestamp to the system prompt every request → full context recreated → cache invalidation, higher TTFT.
+Updates a timestamp in the system message; inspect prefix reuse before and after the changed position.
 
 #### 3. Shuffled tools (`shuffled_tools`)
 Random tool order each request → cache break despite identical functionality.
 
 #### 4. Dynamic user profile (`dynamic_profile`)
-Changing user credits in context each iteration → invalidation for irrelevant dynamics (common production anti-pattern).
+Updates user credits in the context; compare the placement of changing state and the resulting shared prefix.
 
 #### 5. Sliding window (`sliding_window`)
-Keeps only the last 5 messages → appears shorter but breaks cache continuity; truncation can backfire.
+Starts with the last six historical messages and extends backward to retain complete tool-call pairs; inspect both retained state and prefix reuse.
 
 #### 6. Text format (`text_format`)
-History as plain text instead of structured messages → breaks expected format and cache use.
+Serializes history as text; inspect changes to role boundaries, call associations, task output, and cache reuse.
 
 ### Critical implementation detail
 
-For incorrect modes to properly invalidate KV cache, the **entire message list must be recreated at the start of each iteration**.
+Rebuilding a Python list does not itself invalidate a cache. Cache matching depends on the serialized sequence and model configuration. Changes to content, order, roles, and tool definitions can shorten the shared prefix.
 
-1. **CORRECT:** build messages once; keep appending assistant/tool messages to the same list → stable prefix → cache works.
-2. **Incorrect modes:** rebuild the full messages list from history at each iteration start (still append tool results *within* an iteration for API correctness) → next turn starts from a recreated list → cache invalidates.
-
-Both modes append tool results within an iteration so the API sees a complete turn. The difference is whether the list is thrown away and rebuilt at the next iteration boundary.
+The stable baseline appends messages; other arms apply their respective transformations before the next request. Every arm in the saved campaign reported some cached tokens. The `success` field records a final reply; answer correctness requires a separate check.
 
 ### Installation
 
@@ -168,12 +481,9 @@ MOONSHOT_API_KEY="your-key" python tests/manual/check_agent_error_recovery.py
 
 **Tokens:** prompt / completion tokens; **cache ratio** = share of prompt tokens served from cache.
 
-### Expected results
+### Interpreting results
 
-1. **Correct:** after the first iteration, cached tokens appear; steady TTFT; stable prefix served from cache.
-2. **Incorrect:** collapsing **cache ratio** (e.g. shuffled tools can drop ratio to ~1/3 of correct); higher TTFT (text_format / shuffle can more than double first-token latency); longer total time (up to ~2.4× for `text_format` in measured runs).
-
-> On reasoning models TTFT has extra variance from hidden thinking—**cache ratio** is the cleanest evidence. Appending dynamic data at the *end* of an otherwise-stable prefix (`dynamic_system` / `dynamic_profile`) only invalidates *from that point*—base prefix may still cache, so headline cache ratio can look close to `correct` while total time still regresses. Keep dynamic data out of the prefix entirely.
+Compare input tokens, cached tokens, iterations, and task traces together. All six saved arms reported cache hits; the sliding-window arm did not produce a final reply within its limit. Content before a changed timestamp may remain reusable. Tool reordering changes the sequence from the affected position onward. Interpret TTFT alongside cache metrics and execution conditions.
 
 ### Example output
 
@@ -267,267 +577,3 @@ Extend `KVCacheMode` in `agent.py` and implement `_get_system_prompt()` / `_get_
 - [Transformer KV Cache Explanation](https://huggingface.co/docs/transformers/kv_cache)
 
 ---
-
-## 中文
-
-### 概述
-
-用带本地文件系统工具的 ReAct Agent，展示 **KV（Key-Value）Cache** 在六种实现模式（一种正确、五种错误）下的利用率差异。看似无害的改动可能让缓存失效，显著拖慢延迟并推高成本。
-
-默认模型：Moonshot Kimi 系列（默认 `kimi-k2.6`），标准 OpenAI 工具调用格式。
-
-> **模型说明。** 线上 Moonshot 当前 Kimi 族（`kimi-k2.5` / `kimi-k2.6` / `kimi-k2.7*` / `kimi-k3`）均为*推理*模型：会吐 `reasoning_content`，且只接受 `temperature=1`（代码已自动处理）。它们**会上报** `cached_tokens`，本实验正依赖此指标。旧版非推理 `moonshot-v1-*` **不上报** `cached_tokens`，无法展示缓存效应。默认 `kimi-k2.6` 能报缓存命中且推理开销较轻（TTFT 噪声更小）。请以 **缓存命中率 / 缓存比例** 为稳健信号，TTFT 作辅助。
-
-#### 什么是 KV Cache？
-
-KV Cache 存储注意力机制中的键值对。对话上下文稳定时，可复用这些缓存值，显著减少计算并改善 TTFT（首 token 延迟）。
-
-### 功能
-
-- ReAct Agent + 标准 OpenAI 工具调用
-- 安全本地工具：`read_file`、`find`、`grep`
-- 工具失败以结果回传并继续执行
-- 六种模式：正确 + 五种反模式
-- 指标：TTFT、总时间、缓存命中/未命中、token
-- 离线对比报告（`--report`）从已保存 JSON 生成——无需 API Key
-- 通过 `--cache-price-ratio` 做成本示意
-- 详细日志与智能收尾（无工具调用即视为最终答案）
-
-### 实现模式
-
-#### 1. 正确实现（`correct`）
-全程稳定上下文：固定系统提示、一致工具顺序、稳定消息格式、无无谓上下文改动。
-
-#### 2. 动态系统提示（`dynamic_system`）
-每次请求在系统提示中加时间戳 → 整表重建 → 缓存失效、TTFT 上升。
-
-#### 3. 打乱工具列表（`shuffled_tools`）
-每次随机工具顺序 → 功能相同仍破坏缓存。
-
-#### 4. 动态用户资料（`dynamic_profile`）
-每轮把变化的用户额度塞进上下文 → 无关动态导致失效（常见生产反模式）。
-
-#### 5. 滑动窗口（`sliding_window`）
-只保留最近 5 条消息 → 看似更短，实则打断缓存连续性。
-
-#### 6. 纯文本格式（`text_format`）
-历史写成纯文本而非结构化消息 → 破坏约定格式与缓存。
-
-### 关键实现细节
-
-错误模式要**真正**使 KV Cache 失效，必须在**每一轮迭代开始时**整表重建 messages。
-
-1. **CORRECT：** 首次构建 messages，之后只在同一列表上追加 assistant/tool → 前缀稳定 → 缓存生效。  
-2. **错误模式：** 每轮开始从对话历史重建整个 messages（轮内仍追加 tool 结果以保证 API 流正确）→ 下一轮从新列表开始 → 缓存失效。
-
-两模式在轮内都会追加 tool 结果；差异在于下一轮是否丢弃并重建列表。
-
-### 安装
-
-```bash
-# 在仓库根目录使用统一的第 2 章环境
-uv sync --locked --python 3.12 --extra ch2
-
-# 切换目录前先激活环境：
-# macOS/Linux：
-source .venv/bin/activate
-# Windows PowerShell：.venv\Scripts\Activate.ps1
-# Windows cmd：.venv\Scripts\activate.bat
-
-# 未安装 uv 时可用 pip 兜底：
-# python -m pip install -e ".[ch2]"
-
-cd chapter2/kv-cache
-
-# 迁移期间仍支持单项目兼容路径：
-# python -m pip install -r requirements.txt
-
-cp env.example .env                  # 编辑 .env，填入 API Key
-# 或 export MOONSHOT_API_KEY="your-api-key-here"
-```
-
-> **通用回退（OpenRouter）**：未设置 `MOONSHOT_API_KEY` / `KIMI_API_KEY` 时，只要配置了 `OPENROUTER_API_KEY`，实验会自动改走 OpenRouter（`kimi-*` 会映射为 `moonshotai/kimi-k2`）。设置了 Moonshot key 时行为完全不变。
-
-### 用法
-
-#### 交互模式（默认）
-
-```bash
-python main.py
-# 菜单：1–6 模式，7 全部对比，0 退出
-```
-
-#### 命令行参数
-
-中文 `--help`：`python main.py --help`。主要参数：
-
-| 参数 | 说明 |
-|------|------|
-| `--mode MODE` | 单个策略（correct / dynamic_system / shuffled_tools / dynamic_profile / sliding_window / text_format） |
-| `--compare` | 依次运行全部策略并打印横向对比表（需要 API Key） |
-| `--report` | **离线**：从已保存的 `result_*.json` / `comparison_*.json` 生成对比表，**无需 API Key** |
-| `--input ...` | 配合 `--report` 指定结果文件 / 通配符 / 目录（默认扫描当前目录） |
-| `--model MODEL` | 默认 `kimi-k2.6`（会上报 `cached_tokens` 的同族模型亦可） |
-| `--output PATH` | 结果 JSON 路径（默认按模式 + 时间戳命名） |
-| `--cache-price-ratio R` | 缓存 token 相对正常 token 的计费比例示意（默认 `0.1`） |
-| `--task`, `--root-dir` | 自定义任务 / 文件工具根目录 |
-
-```bash
-python main.py --mode correct
-python main.py --mode sliding_window --model kimi-k2.6 --output run.json
-python main.py --compare
-python main.py --no-interactive --mode correct
-```
-
-#### 离线对比报告（无需 API Key）
-
-```bash
-python main.py --report
-python main.py --report --input result_correct_*.json result_text_format_*.json
-python main.py --report --cache-price-ratio 0.5
-```
-
-对比表包含缓存命中率、缓存比例、TTFT、总时间，以及示意性的可计费 token / 节省比例。兼容旧版 `AgentMetrics(...)` 字符串指标与新版 dict 格式。
-
-> `Bill.Tok` / `Save%` 是实测 token 与 `--cache-price-ratio` 的透明函数——仅作成本示意，非某一厂商报价。
-
-#### 自定义任务
-
-```bash
-python main.py --mode correct --task "Read all README files and summarize their contents"
-python main.py --mode correct --root-dir ../.. --task "Analyze the project structure"
-```
-
-### 测试与手动检查
-
-离线回归测试位于 `tests/`，不需要 API Key：
-
-```bash
-uv sync --locked --python 3.12 --extra ch2 --extra dev
-source .venv/bin/activate
-cd chapter2/kv-cache
-python -m pytest tests
-```
-
-需要真实 API 的冒烟脚本和演示位于 `tests/manual/`。这些文件使用
-`check_*.py` 或 `demo_*.py` 命名，因此不会被 pytest 默认收集：
-
-```bash
-MOONSHOT_API_KEY="your-key" python tests/manual/demo_quick.py
-MOONSHOT_API_KEY="your-key" python tests/manual/check_tool_calling.py
-MOONSHOT_API_KEY="your-key" python tests/manual/check_cache_invalidation.py
-MOONSHOT_API_KEY="your-key" python tests/manual/check_agent_error_recovery.py
-```
-
-### 指标说明
-
-**性能：** TTFT（按迭代；冷启动 vs 有缓存）、平均 TTFT、改善百分比、总时间、迭代次数、工具调用次数。
-
-**缓存：** 缓存 token、命中、未命中、命中率。
-
-**Token：** 提示 / 补全 token；**缓存比例** = 来自缓存的 prompt token 占比。
-
-### 预期结果
-
-1. **正确实现：** 第一轮之后上报缓存 token；TTFT 更稳；稳定前缀由缓存服务。  
-2. **错误实现：** **缓存比例**崩塌（如打乱工具可将比例降到正确模式约 1/3）；TTFT 更高（text_format / 打乱工具可让首 token 延迟翻倍以上）；总时间更长（实测 `text_format` 可达约 2.4×）。
-
-> 推理模型上 TTFT 因隐藏思考 token 方差更大——**缓存比例**是最干净的证据。把动态数据接在**已稳定前缀末尾**（`dynamic_system` / `dynamic_profile`）只会从改动点起失效——前缀前半仍可能命中，因此标题缓存比例可能接近 `correct`，但总时间仍变差。教训：动态数据不要进入前缀。
-
-### 示例输出
-
-```
-📊 Performance Metrics:
-  • Time to First Token (TTFT): 0.823 seconds
-  • TTFT per iteration:
-      Iteration 1: 0.823s
-      Iteration 2: 0.234s (with cache)
-      ...
-  • TTFT Analysis:
-      First iteration: 0.823s
-      Last iteration: 0.192s
-      Average (after first): 0.203s
-      Improvement: 76.7%
-```
-
-### 对比表（对本目录已保存结果执行 `--report`）
-
-一次 `--compare` 真实测得（`kimi-k2.6`，根目录为本文件夹，任务为查找 Python 文件 / 读 `main.py` + `agent.py` / 用 3 句话总结），再 `python main.py --report`：
-
-```
-Mode             Iters  1st TTFT   Avg TTFT   Total(s)   Prompt    Cached    Hit%    Cache%   Bill.Tok   Save%
-----------------------------------------------------------------------------------------------------------------
-correct          3      2.328      6.054      18.163     7,567     768       100.0   10.1     6,876      9.1
-dynamic_profile  3      2.206      5.986      17.962     7,652     768       100.0   10.0     6,961      9.0
-dynamic_system   3      2.497      8.085      24.260     7,639     768       100.0   10.1     6,948      9.0
-shuffled_tools   3      7.818      11.122     33.369     7,568     256       100.0   3.4      7,338      3.0
-sliding_window   5      2.234      3.649      14.704     2,224     1,510     100.0   67.9     865        61.1
-text_format      3      6.189      14.432     43.297     7,430     674       100.0   9.1      6,823      8.2
-```
-
-解读：`shuffled_tools` 打乱靠前的工具定义 → **缓存比例 10.1% → 3.4%**，首 TTFT 约 2.3s → 7.8s。`text_format` 总时间约 **2.4×**。`sliding_window` 高比例只因提示词被截断（小提示词上的高比例 ≠ 高效运行）。
-
-`Cache%` = 来自缓存的 prompt token 占比；`Hit%` = 出现任意缓存的*迭代*占比。用 `python main.py --compare` 重跑复现。
-
-### 关键洞察
-
-1. 稳定上下文至关重要  
-2. 顺序也重要（相同内容重排也会破缓存）  
-3. 前缀中避免动态元数据  
-4. 使用 API 期望的结构化消息格式  
-5. 完整历史往往比激进截断更利于缓存  
-
-### 架构
-
-```
-kv-cache/
-├── agent.py                # ReAct Agent + 各模式
-├── main.py                 # 实验入口 CLI
-├── tests/                  # 离线 pytest 回归测试
-│   └── manual/             # 真实 API 冒烟脚本，不被 pytest 收集
-├── requirements.txt
-├── README.md
-├── result_*.json           # 支持离线 --report 的保留结果
-└── kv_cache_demo.log
-```
-
-**组件：** `KVCacheAgent`、`LocalFileTools`、`KVCacheMode`、`AgentMetrics`。
-
-**错误处理：** 工具/参数错误以结果回传；失败后继续；拒绝根目录外访问。
-
-### 进阶配置
-
-```bash
-export MOONSHOT_API_KEY="your-key"
-export LOG_LEVEL="DEBUG"  # INFO, WARNING, ERROR
-```
-
-可在 `agent.py` 扩展 `KVCacheMode`，并实现 `_get_system_prompt()` / `_get_tools()` / `_format_messages()`。
-
-### KV Cache 最佳实践
-
-1. 系统提示保持稳定  
-2. 工具顺序固定  
-3. 前缀中避免计数器/额度/时间戳  
-4. 使用正确的消息结构  
-5. 优先保持连续性，慎用激进截断  
-6. 从设计上考虑缓存友好  
-
-### 故障排除
-
-- **正确模式 TTFT 仍高：** 首请求冷启动；检查 key / 网络 / 模型  
-- **缓存命中为零：** 使用会上报 `cached_tokens` 的当前 Kimi 模型（非 `moonshot-v1-*`）；确认上下文确实稳定  
-- **工具执行错误：** 权限、路径在 root 内、文件可读  
-
-### 参考
-
-- [Kimi API Documentation](https://platform.moonshot.cn/docs/api-reference)
-- [ReAct Pattern Paper](https://arxiv.org/abs/2210.03629)
-- [Transformer KV Cache Explanation](https://huggingface.co/docs/transformers/kv_cache)
-
----
-
-## Notes / 说明
-
-- Saved `result_*.json` in this directory enable offline `--report` without spending API quota.  
-- 本目录随附的 `result_*.json` 支持离线 `--report`，无需消耗 API 额度。

@@ -22,11 +22,39 @@ from agentbook.providers.registry import supported_providers
 from agentbook.providers.resolution import build_openrouter_backend
 
 PROVIDER_KEY_VARS = [
+    "API_ROUTE_API_KEY",
+    "API_ROUTE_BASE_URL",
+    "RUNCRATE_API_KEY",
+    "RUNCRATE_BASE_URL",
     "ATLASCLOUD_API_KEY",
     "ATLASCLOUD_BASE_URL",
+    "OPPER_API_KEY",
+    "OPPER_BASE_URL",
+    "CHEAPERINFERENCE_API_KEY",
+    "CHEAPERINFERENCE_BASE_URL",
     "DASHSCOPE_API_KEY",
     "DASHSCOPE_BASE_URL",
     "SILICONFLOW_API_KEY",
+    "UBERLLM_API_KEY",
+    "UBERLLM_BASE_URL",
+    "WORLDROUTER_API_KEY",
+    "WORLDROUTER_BASE_URL",
+    "ONOMEO_API_KEY",
+    "ONOMEO_BASE_URL",
+    "TEAMOROUTER_API_KEY",
+    "TEAMOROUTER_BASE_URL",
+    "STRAITLY_API_KEY",
+    "STRAITLY_BASE_URL",
+    "LLMTR_API_KEY",
+    "LLMTR_BASE_URL",
+    "MORSE_API_KEY",
+    "MORSE_BASE_URL",
+    "IMPACT_RELAY_API_KEY",
+    "IMPACT_RELAY_BASE_URL",
+    "TOPXAI_API_KEY",
+    "TOPXAI_BASE_URL",
+    "LUNOMI_API_KEY",
+    "LUNOMI_BASE_URL",
     "ARK_API_KEY",
     "MOONSHOT_API_KEY",
     "KIMI_API_KEY",
@@ -178,12 +206,38 @@ def test_krill_base_url_override(monkeypatch):
     assert resolve_backend("krill").base_url == "https://krill-gateway.example/v1"
 
 
+@pytest.mark.parametrize("provider", ["api_route", "api-route"])
+@pytest.mark.parametrize("model", [None, "gpt-5.5", "deepseek-v4-flash"])
+def test_explicit_api_route_keeps_its_endpoint_and_model(monkeypatch, provider, model):
+    monkeypatch.setenv("API_ROUTE_API_KEY", "test-api-route-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    backend = resolve_backend(provider, model=model)
+    assert backend.api_key == "test-api-route-key"
+    assert backend.base_url == "https://global.api-route.com/v1"
+    assert backend.model == (model or "deepseek-v4-flash")
+    assert backend.provider == "api_route"
+    assert backend.using_openrouter is False
+
+
+def test_api_route_explicit_key_and_base_url_override(monkeypatch):
+    monkeypatch.setenv("API_ROUTE_API_KEY", "test-env-key")
+    monkeypatch.setenv("API_ROUTE_BASE_URL", "https://gateway.example/v1")
+    backend = resolve_backend("api_route", api_key="test-explicit-key")
+    assert backend.api_key == "test-explicit-key"
+    assert backend.base_url == "https://gateway.example/v1"
+
+
+def test_api_route_missing_key_names_its_credential():
+    with pytest.raises(ValueError, match="API_ROUTE_API_KEY"):
+        resolve_backend("api_route")
+
+
 def test_atlascloud_key_uses_multi_model_gateway_directly(monkeypatch):
     monkeypatch.setenv("ATLASCLOUD_API_KEY", "test-atlascloud-key")
     backend = resolve_backend("atlascloud")
     assert backend.api_key == "test-atlascloud-key"
     assert backend.base_url == "https://api.atlascloud.ai/v1"
-    assert backend.model == "openai/gpt-4.1-mini"
+    assert backend.model == "deepseek-ai/deepseek-v4-flash"
     assert backend.provider == "atlascloud"
     assert backend.using_openrouter is False
 
@@ -197,6 +251,410 @@ def test_atlascloud_base_url_override(monkeypatch):
     monkeypatch.setenv("ATLASCLOUD_API_KEY", "test-atlascloud-key")
     monkeypatch.setenv("ATLASCLOUD_BASE_URL", "https://atlas.example/v1")
     assert resolve_backend("atlascloud").base_url == "https://atlas.example/v1"
+
+
+def test_runcrate_key_uses_runcrate_endpoint_directly(monkeypatch):
+    monkeypatch.setenv("RUNCRATE_API_KEY", "test-runcrate-key")
+    backend = resolve_backend("runcrate")
+    assert backend.api_key == "test-runcrate-key"
+    assert backend.base_url == "https://api.runcrate.ai/v1"
+    assert backend.model == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert backend.provider == "runcrate"
+    assert backend.using_openrouter is False
+
+
+def test_runcrate_keeps_model_ids_unchanged(monkeypatch):
+    monkeypatch.setenv("RUNCRATE_API_KEY", "test-runcrate-key")
+    assert resolve_backend("runcrate", model="zai-org/GLM-5.3").model == "zai-org/GLM-5.3"
+
+
+def test_runcrate_base_url_override(monkeypatch):
+    monkeypatch.setenv("RUNCRATE_API_KEY", "test-runcrate-key")
+    monkeypatch.setenv("RUNCRATE_BASE_URL", "https://runcrate.example/v1")
+    assert resolve_backend("runcrate").base_url == "https://runcrate.example/v1"
+
+
+def test_opper_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("OPPER_API_KEY", "test-opper-key")
+    backend = resolve_backend("opper")
+    assert backend.api_key == "test-opper-key"
+    assert backend.base_url == "https://api.opper.ai/v3/compat"
+    assert backend.model == "claude-sonnet-4-6"
+    assert backend.provider == "opper"
+    assert backend.using_openrouter is False
+
+
+def test_opper_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("OPPER_API_KEY", "test-opper-key")
+    backend = resolve_backend("opper", model="gemini-3.8-flash")
+    assert backend.model == "gemini-3.8-flash"
+
+
+def test_explicit_opper_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("OPPER_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("opper", model="gpt-5.4")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "opper"
+    assert backend.model == "gpt-5.4"
+    assert backend.using_openrouter is False
+
+
+def test_opper_base_url_override(monkeypatch):
+    monkeypatch.setenv("OPPER_API_KEY", "test-opper-key")
+    monkeypatch.setenv("OPPER_BASE_URL", "https://opper.example/v3/compat")
+    assert resolve_backend("opper").base_url == "https://opper.example/v3/compat"
+
+
+def test_uberllm_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("UBERLLM_API_KEY", "test-uberllm-key")
+    backend = resolve_backend("uberllm")
+    assert backend.api_key == "test-uberllm-key"
+    assert backend.base_url == "https://api.martllm.com/v1"
+    assert backend.model == "deepseek/deepseek-v4-flash"
+    assert backend.provider == "uberllm"
+    assert backend.using_openrouter is False
+
+
+def test_uberllm_namespaces_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("UBERLLM_API_KEY", "test-uberllm-key")
+    assert resolve_backend("uberllm", model="gpt-4o").model == "openai/gpt-4o"
+
+
+def test_explicit_uberllm_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("UBERLLM_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("uberllm", model="gpt-5.4")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "uberllm"
+    assert backend.model == "openai/gpt-5.4"
+    assert backend.using_openrouter is False
+
+
+def test_uberllm_base_url_override(monkeypatch):
+    monkeypatch.setenv("UBERLLM_API_KEY", "test-uberllm-key")
+    monkeypatch.setenv("UBERLLM_BASE_URL", "https://uberllm.example/v1")
+    assert resolve_backend("uberllm").base_url == "https://uberllm.example/v1"
+
+
+def test_cheaperinference_key_uses_gateway_directly(monkeypatch):
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "test-cheaperinference-key")
+    backend = resolve_backend("cheaperinference")
+    assert backend.api_key == "test-cheaperinference-key"
+    assert backend.base_url == "https://api.cheaperinference.com/v1"
+    assert backend.model == "gpt-5.4-mini"
+    assert backend.provider == "cheaperinference"
+    assert backend.using_openrouter is False
+
+
+def test_cheaperinference_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "test-cheaperinference-key")
+    backend = resolve_backend("cheaperinference", model="claude-sonnet-5")
+    assert backend.model == "claude-sonnet-5"
+
+
+def test_cheaperinference_base_url_override(monkeypatch):
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "test-cheaperinference-key")
+    monkeypatch.setenv("CHEAPERINFERENCE_BASE_URL", "https://ci-gateway.example/v1")
+    assert resolve_backend("cheaperinference").base_url == "https://ci-gateway.example/v1"
+
+
+def test_worldrouter_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("WORLDROUTER_API_KEY", "test-worldrouter-key")
+    backend = resolve_backend("worldrouter")
+    assert backend.api_key == "test-worldrouter-key"
+    assert backend.base_url == "https://inference-api.worldrouter.ai/v1"
+    assert backend.model == "deepseek-v4-flash"
+    assert backend.provider == "worldrouter"
+    assert backend.using_openrouter is False
+
+
+def test_worldrouter_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("WORLDROUTER_API_KEY", "test-worldrouter-key")
+    backend = resolve_backend("worldrouter", model="claude-sonnet-5-5")
+    assert backend.model == "claude-sonnet-5-5"
+
+
+def test_explicit_worldrouter_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("WORLDROUTER_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("worldrouter", model="gpt-5.4")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "worldrouter"
+    assert backend.model == "gpt-5.4"
+    assert backend.using_openrouter is False
+
+
+def test_worldrouter_base_url_override(monkeypatch):
+    monkeypatch.setenv("WORLDROUTER_API_KEY", "test-worldrouter-key")
+    monkeypatch.setenv("WORLDROUTER_BASE_URL", "https://worldrouter.example/v1")
+    assert resolve_backend("worldrouter").base_url == "https://worldrouter.example/v1"
+
+
+def test_onomeo_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("ONOMEO_API_KEY", "test-onomeo-key")
+    backend = resolve_backend("onomeo")
+    assert backend.api_key == "test-onomeo-key"
+    assert backend.base_url == "https://onomeo.com/v1"
+    assert backend.model == "deepseek-v4.1-flash"
+    assert backend.provider == "onomeo"
+    assert backend.using_openrouter is False
+
+
+def test_onomeo_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("ONOMEO_API_KEY", "test-onomeo-key")
+    backend = resolve_backend("onomeo", model="claude-sonnet-5.5")
+    assert backend.model == "claude-sonnet-5.5"
+
+
+def test_explicit_onomeo_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("ONOMEO_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("onomeo", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "onomeo"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_onomeo_base_url_override(monkeypatch):
+    monkeypatch.setenv("ONOMEO_API_KEY", "test-onomeo-key")
+    monkeypatch.setenv("ONOMEO_BASE_URL", "https://onomeo.example/v1")
+    assert resolve_backend("onomeo").base_url == "https://onomeo.example/v1"
+
+
+def test_teamorouter_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("TEAMOROUTER_API_KEY", "test-teamorouter-key")
+    backend = resolve_backend("teamorouter")
+    assert backend.api_key == "test-teamorouter-key"
+    assert backend.base_url == "https://api.teamorouter.com/v1"
+    assert backend.model == "deepseek-v4-flash"
+    assert backend.provider == "teamorouter"
+    assert backend.using_openrouter is False
+
+
+def test_teamorouter_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("TEAMOROUTER_API_KEY", "test-teamorouter-key")
+    backend = resolve_backend("teamorouter", model="claude-sonnet-5-5")
+    assert backend.model == "claude-sonnet-5-5"
+
+
+def test_explicit_teamorouter_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("TEAMOROUTER_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("teamorouter", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "teamorouter"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_teamorouter_base_url_override(monkeypatch):
+    monkeypatch.setenv("TEAMOROUTER_API_KEY", "test-teamorouter-key")
+    monkeypatch.setenv("TEAMOROUTER_BASE_URL", "https://teamorouter.example/v1")
+    assert resolve_backend("teamorouter").base_url == "https://teamorouter.example/v1"
+
+
+def test_straitly_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("STRAITLY_API_KEY", "test-straitly-key")
+    backend = resolve_backend("straitly")
+    assert backend.api_key == "test-straitly-key"
+    assert backend.base_url == "https://api.straitly.ai/v1"
+    assert backend.model == "deepseek/deepseek-v4-1-flash-1017"
+    assert backend.provider == "straitly"
+    assert backend.using_openrouter is False
+
+
+def test_straitly_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("STRAITLY_API_KEY", "test-straitly-key")
+    backend = resolve_backend("straitly", model="claude-sonnet-5-5")
+    assert backend.model == "claude-sonnet-5-5"
+
+
+def test_explicit_straitly_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("STRAITLY_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("straitly", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "straitly"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_straitly_base_url_override(monkeypatch):
+    monkeypatch.setenv("STRAITLY_API_KEY", "test-straitly-key")
+    monkeypatch.setenv("STRAITLY_BASE_URL", "https://straitly.example/v1")
+    assert resolve_backend("straitly").base_url == "https://straitly.example/v1"
+
+
+def test_llmtr_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("LLMTR_API_KEY", "test-llmtr-key")
+    backend = resolve_backend("llmtr")
+    assert backend.api_key == "test-llmtr-key"
+    assert backend.base_url == "https://llmtr.com/v1"
+    assert backend.model == "qwen/qwen3.8-flash"
+    assert backend.provider == "llmtr"
+    assert backend.using_openrouter is False
+
+
+def test_llmtr_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("LLMTR_API_KEY", "test-llmtr-key")
+    backend = resolve_backend("llmtr", model="claude-sonnet-5-5")
+    assert backend.model == "claude-sonnet-5-5"
+
+
+def test_explicit_llmtr_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("LLMTR_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("llmtr", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "llmtr"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_llmtr_base_url_override(monkeypatch):
+    monkeypatch.setenv("LLMTR_API_KEY", "test-llmtr-key")
+    monkeypatch.setenv("LLMTR_BASE_URL", "https://llmtr.example/v1")
+    assert resolve_backend("llmtr").base_url == "https://llmtr.example/v1"
+
+
+def test_morse_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("MORSE_API_KEY", "test-morse-key")
+    backend = resolve_backend("morse")
+    assert backend.api_key == "test-morse-key"
+    assert backend.base_url == "https://inference.trymorse.ai/v1"
+    assert backend.model == "deepseek/deepseek-v4.1-flash"
+    assert backend.provider == "morse"
+    assert backend.using_openrouter is False
+
+
+def test_morse_keeps_vendor_prefixed_model_ids(monkeypatch):
+    monkeypatch.setenv("MORSE_API_KEY", "test-morse-key")
+    backend = resolve_backend("morse", model="z-ai/glm-5.3")
+    assert backend.model == "z-ai/glm-5.3"
+
+
+def test_explicit_morse_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("MORSE_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("morse", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "morse"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_morse_base_url_override(monkeypatch):
+    monkeypatch.setenv("MORSE_API_KEY", "test-morse-key")
+    monkeypatch.setenv("MORSE_BASE_URL", "https://morse.example/v1")
+    assert resolve_backend("morse").base_url == "https://morse.example/v1"
+
+
+def test_impact_relay_key_uses_multi_model_gateway_directly(monkeypatch):
+    monkeypatch.setenv("IMPACT_RELAY_API_KEY", "test-impact-relay-key")
+    backend = resolve_backend("impact_relay")
+    assert backend.api_key == "test-impact-relay-key"
+    assert backend.base_url == "https://api.impact-relay.com/v1"
+    assert backend.model == "deepseek-v4.1-flash-free"
+    assert backend.provider == "impact_relay"
+    assert backend.using_openrouter is False
+
+
+def test_impact_relay_keeps_bare_model_ids(monkeypatch):
+    monkeypatch.setenv("IMPACT_RELAY_API_KEY", "test-impact-relay-key")
+    backend = resolve_backend("impact_relay", model="claude-sonnet-5-5")
+    assert backend.model == "claude-sonnet-5-5"
+
+
+def test_explicit_impact_relay_keeps_gpt5_requests_on_its_endpoint(monkeypatch):
+    monkeypatch.setenv("IMPACT_RELAY_API_KEY", "direct-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fallback-key")
+    backend = resolve_backend("impact_relay", model="gpt-5.6-luna")
+    assert backend.api_key == "direct-key"
+    assert backend.provider == "impact_relay"
+    assert backend.model == "gpt-5.6-luna"
+    assert backend.using_openrouter is False
+
+
+def test_impact_relay_base_url_override(monkeypatch):
+    monkeypatch.setenv("IMPACT_RELAY_API_KEY", "test-impact-relay-key")
+    monkeypatch.setenv("IMPACT_RELAY_BASE_URL", "https://impact-relay.example/v1")
+    assert resolve_backend("impact_relay").base_url == "https://impact-relay.example/v1"
+
+
+def test_topxai_key_resolves_directly(monkeypatch):
+    monkeypatch.setenv("TOPXAI_API_KEY", "test-topxai-key")
+    backend = resolve_backend("topxai")
+    assert backend.api_key == "test-topxai-key"
+    assert backend.base_url == "https://api.topxai.xyz/v1"
+    assert backend.model == "topx-pip"
+    assert backend.provider == "topxai"
+    assert backend.using_openrouter is False
+
+
+def test_topxai_keeps_model_ids(monkeypatch):
+    monkeypatch.setenv("TOPXAI_API_KEY", "test-topxai-key")
+    assert resolve_backend("topxai", model="topx-orb").model == "topx-orb"
+
+
+def test_topxai_base_url_override(monkeypatch):
+    monkeypatch.setenv("TOPXAI_API_KEY", "test-topxai-key")
+    monkeypatch.setenv("TOPXAI_BASE_URL", "https://topxai.example/v1")
+    assert resolve_backend("topxai").base_url == "https://topxai.example/v1"
+
+
+def test_lunomi_key_resolves_directly(monkeypatch):
+    monkeypatch.setenv("LUNOMI_API_KEY", "test-lunomi-key")
+    backend = resolve_backend("lunomi")
+    assert backend.api_key == "test-lunomi-key"
+    assert backend.base_url == "https://api.lunomi.io/v1"
+    assert backend.model == "deepseek-v4.1-flash-uncensored"
+    assert backend.provider == "lunomi"
+    assert backend.using_openrouter is False
+
+
+def test_lunomi_keeps_model_ids(monkeypatch):
+    monkeypatch.setenv("LUNOMI_API_KEY", "test-lunomi-key")
+    assert (
+        resolve_backend("lunomi", model="qwen4-35b-a3b-uncensored-nothink").model
+        == "qwen4-35b-a3b-uncensored-nothink"
+    )
+
+
+def test_lunomi_base_url_override(monkeypatch):
+    monkeypatch.setenv("LUNOMI_API_KEY", "test-lunomi-key")
+    monkeypatch.setenv("LUNOMI_BASE_URL", "https://lunomi.example/v1")
+    assert resolve_backend("lunomi").base_url == "https://lunomi.example/v1"
+
+
+def test_explicit_cheaperinference_provider_is_not_hijacked_for_gpt5(monkeypatch):
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "test-cheaperinference-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    backend = resolve_backend("cheaperinference", model="gpt-5.4")
+    assert backend.api_key == "test-cheaperinference-key"
+    assert backend.base_url == "https://api.cheaperinference.com/v1"
+    assert backend.model == "gpt-5.4"
+    assert backend.using_openrouter is False
+
+
+def test_default_cheaperinference_provider_is_rerouted_for_gpt5(monkeypatch):
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "test-cheaperinference-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    backend = resolve_backend("cheaperinference", model="gpt-5.4", chosen_by_reader=False)
+    assert backend.api_key == "test-openrouter-key"
+    assert backend.base_url == "https://openrouter.ai/api/v1"
+    assert backend.model == "openai/gpt-5.4"
+    assert backend.using_openrouter is True
+
+
+def test_cheaperinference_still_falls_back_when_its_key_is_missing(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    backend = resolve_backend("cheaperinference")
+    assert backend.api_key == "test-openrouter-key"
+    assert backend.base_url == "https://openrouter.ai/api/v1"
+    assert backend.model == "openai/gpt-5.4-mini"
+    assert backend.using_openrouter is True
 
 
 def test_explicit_krill_provider_is_not_hijacked_for_gpt5(monkeypatch):
@@ -374,6 +832,18 @@ def test_supported_providers_covers_registry_and_aliases():
     assert "gemini" in SUPPORTED_PROVIDERS
     assert "krill" in SUPPORTED_PROVIDERS
     assert "atlascloud" in SUPPORTED_PROVIDERS
+    assert "runcrate" in SUPPORTED_PROVIDERS
+    assert "opper" in SUPPORTED_PROVIDERS
+    assert "uberllm" in SUPPORTED_PROVIDERS
+    assert "cheaperinference" in SUPPORTED_PROVIDERS
+    assert "worldrouter" in SUPPORTED_PROVIDERS
+    assert "onomeo" in SUPPORTED_PROVIDERS
+    assert "teamorouter" in SUPPORTED_PROVIDERS
+    assert "straitly" in SUPPORTED_PROVIDERS
+    assert "llmtr" in SUPPORTED_PROVIDERS
+    assert "morse" in SUPPORTED_PROVIDERS
+    assert "impact_relay" in SUPPORTED_PROVIDERS
+    assert "topxai" in SUPPORTED_PROVIDERS
 
 
 def test_fallback_key_is_not_reusable_as_a_provider_key(monkeypatch):

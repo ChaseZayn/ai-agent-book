@@ -12,6 +12,11 @@ import os
 import requests
 import time
 
+from parallel_search import PARALLEL_SEARCH_TOOL, search_impl
+import searchapi_search
+import specstream_search
+import tapline_search
+
 # 设置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -51,21 +56,6 @@ def format_trace_step(step: Dict[str, Any], max_len: int = 500) -> str:
     if len(content) > max_len:
         content = content[:max_len] + f"…（省略 {len(content) - max_len} 字）"
     return f"{prefix}: {content}"
-
-
-def search_impl(arguments: Dict[str, Any]) -> Any:
-    """
-    When using the search tool provided by Moonshot AI, you just need to return the arguments as they are,
-    without any additional processing logic.
- 
-    But if you want to use other models and keep the internet search functionality, you just need to modify 
-    the implementation here (for example, calling search and fetching web page content), the function signature 
-    remains the same and still works.
- 
-    This ensures maximum compatibility, allowing you to switch between different models without making 
-    destructive changes to the code.
-    """
-    return arguments
 
 
 # search_and_answer 不抛异常，而是以字符串形式返回失败兜底文案。
@@ -111,9 +101,11 @@ class WebSearchAgent:
     kimi-k3 的当前官方路径是标准 ``function`` tool 声明加
     ``moonshot/web-search:latest`` Formula Fiber 执行。
     """
+    search_provider = "kimi"
     
     def __init__(self, api_key: str = None, base_url: str = "https://api.moonshot.cn/v1",
-                 model: str = "kimi-k3", verbose: bool = False):
+                 model: str = "kimi-k3", verbose: bool = False, *,
+                 search_provider: Optional[str] = "kimi"):
         """
         初始化 Agent
 
@@ -122,19 +114,39 @@ class WebSearchAgent:
             base_url: API 基础 URL
             model: 使用的模型名称（默认 kimi-k3）
             verbose: 是否实时打印 ReAct 轨迹（思考/行动/观察）
+            search_provider: 搜索后端（kimi、parallel、specstream、tapline、searchapi，或 None 表示根据模型后端选择）
         """
+        if search_provider not in (None, "kimi", "parallel", "specstream", "tapline", "searchapi"):
+            raise ValueError(f"未知搜索后端: {search_provider}")
+        if search_provider == "specstream" and not specstream_search.api_key():
+            raise ValueError(f"SpecStream 搜索需要设置 {specstream_search.API_KEY_ENV}")
+        if search_provider == "tapline" and not tapline_search.api_key():
+            raise ValueError(f"Tapline 搜索需要设置 {tapline_search.API_KEY_ENV}")
+        if search_provider == "searchapi" and not searchapi_search.api_key():
+            raise ValueError(f"SearchApi 搜索需要设置 {searchapi_search.API_KEY_ENV}")
         # 优先使用传入的 api_key，否则从环境变量获取
         # Moonshot 为主，OpenRouter 为通用兜底（当 MOONSHOT_API_KEY 缺失时启用）
         from config import resolve_llm_backend, Config
         primary_key = api_key or os.environ.get("MOONSHOT_API_KEY") or os.environ.get("KIMI_API_KEY")
         resolved_key, resolved_base_url, model, self.using_openrouter = \
             resolve_llm_backend(primary_key, base_url, model)
-        if self.using_openrouter:
+        if search_provider is None:
+            search_provider = "parallel" if self.using_openrouter else "kimi"
+        self.search_provider = search_provider
+        if search_provider == "parallel":
+            logger.info("搜索后端：Parallel MCP。调用搜索工具时，模型生成的搜索词将匿名发给 Parallel。")
+        elif search_provider == "specstream":
+            logger.info("搜索后端：SpecStream Search API。调用搜索工具时，模型生成的搜索词将发给 SpecStream。")
+        elif search_provider == "tapline":
+            logger.info("搜索后端：Tapline（Brave 搜索结果）。调用搜索工具时，模型生成的搜索词将发给 Tapline。")
+        elif search_provider == "searchapi":
+            logger.info("搜索后端：SearchApi（Google）。调用搜索工具时，模型生成的搜索词将发给 SearchApi。")
+        elif self.using_openrouter:
             logger.info(
-                f"MOONSHOT_API_KEY 未设置，改用 OpenRouter 兜底（模型: {model}）。"
-                "注意：Moonshot Formula web_search 工具在 OpenRouter 上不可用，"
-                "此模式下模型将仅凭自身知识作答，不做实时联网搜索。"
+                "模型后端：OpenRouter（%s）。Formula 在此不可用，联网搜索已关闭。", model
             )
+        else:
+            logger.info("搜索后端：Kimi Formula。")
 
         self.client = OpenAI(
             api_key=resolved_key,
@@ -167,7 +179,15 @@ class WebSearchAgent:
             print(format_trace_step(step))
         
     def _get_tools(self) -> List[Dict[str, Any]]:
-        """Fetch and cache Kimi's authoritative Formula declaration."""
+        """返回搜索后端提供的工具定义。"""
+        if self.search_provider == "parallel":
+            return [PARALLEL_SEARCH_TOOL]
+        if self.search_provider == "specstream":
+            return [specstream_search.SPECSTREAM_SEARCH_TOOL]
+        if self.search_provider == "tapline":
+            return [tapline_search.TAPLINE_SEARCH_TOOL]
+        if self.search_provider == "searchapi":
+            return [searchapi_search.SEARCHAPI_SEARCH_TOOL]
         if getattr(self, "using_openrouter", False):
             return []
         if self._formula_tools is not None:
@@ -300,6 +320,11 @@ class WebSearchAgent:
         """
         获取系统提示
         """
+        if self.search_provider in ("parallel", "specstream", "tapline", "searchapi"):
+            return (
+                "你是一个搜索助手。需要查证时，调用 web_search 搜索，使用简短、具体的关键词。"
+                "阅读返回的摘录，再决定是否继续搜索。回答时附上支撑结论的来源链接。"
+            )
         return f"""你是 Kimi，一个智能搜索助手。
 
 请按照以下步骤处理：
@@ -335,7 +360,7 @@ class WebSearchAgent:
         if str(self.model).lower() == "kimi-k3":
             kwargs["reasoning_effort"] = "max"
         tools = self._get_tools()
-        if tools:  # OpenRouter 兜底时无内置搜索工具，省略 tools 参数
+        if tools:
             kwargs["tools"] = tools
         started = time.monotonic()
         try:
@@ -385,7 +410,6 @@ class WebSearchAgent:
         self.api_turns = []
         # Each independent question keeps its own real declaration receipt.
         self._formula_tools = None
-        logger.info("开始调用 Kimi 搜索工具...")
 
         try:
             finish_reason = None
@@ -409,11 +433,8 @@ class WebSearchAgent:
                     # 处理工具调用
                     logger.info(f"模型请求调用 {len(choice.message.tool_calls)} 个工具")
 
-                    # 添加助手的消息（包含工具调用）到历史。
-                    # 注意：必须把消息重建为纯 dict，而不是直接塞入 SDK 返回的
-                    # pydantic message 对象——后者会附带 reasoning_content / refusal
-                    # 等额外字段，回传给 Moonshot 时会触发 "tokenization failed" 400 错误。
-                    self.conversation_history.append({
+                    # 只回传模型服务接受的字段。
+                    assistant_message = {
                         "role": "assistant",
                         "content": choice.message.content or "",
                         "tool_calls": [
@@ -427,7 +448,21 @@ class WebSearchAgent:
                             }
                             for tc in choice.message.tool_calls
                         ],
-                    })
+                    }
+                    if self.search_provider in ("parallel", "specstream", "tapline", "searchapi"):
+                        # 工具结果会继续同一轮推理，保留模型返回的推理内容。
+                        assistant_message["content"] = choice.message.content
+                        reasoning_fields = (
+                            ("reasoning_details", "reasoning", "reasoning_content")
+                            if self.using_openrouter
+                            else ("reasoning_content",)
+                        )
+                        for field in reasoning_fields:
+                            value = getattr(choice.message, field, None)
+                            if value is not None:
+                                assistant_message[field] = value
+                                break
+                    self.conversation_history.append(assistant_message)
 
                     # 执行每个工具调用
                     for tool_call in choice.message.tool_calls:
@@ -450,7 +485,23 @@ class WebSearchAgent:
                         self._emit({"iteration": iteration, "type": "action",
                                     "tool": tool_call_name, "args": tool_call_arguments})
 
-                        if tool_call_name == "web_search":
+                        if tool_call_name == "web_search" and self.search_provider == "parallel":
+                            tool_result = search_impl(
+                                tool_call_arguments, timeout=self._request_timeout
+                            )
+                        elif tool_call_name == "web_search" and self.search_provider == "specstream":
+                            tool_result = specstream_search.search_impl(
+                                tool_call_arguments, timeout=self._request_timeout
+                            )
+                        elif tool_call_name == "web_search" and self.search_provider == "tapline":
+                            tool_result = tapline_search.search_impl(
+                                tool_call_arguments, timeout=self._request_timeout
+                            )
+                        elif tool_call_name == "web_search" and self.search_provider == "searchapi":
+                            tool_result = searchapi_search.search_impl(
+                                tool_call_arguments, timeout=self._request_timeout
+                            )
+                        elif tool_call_name == "web_search":
                             # Formula requires the original serialized
                             # arguments, even though the parsed copy above is
                             # retained for a readable ReAct trace.

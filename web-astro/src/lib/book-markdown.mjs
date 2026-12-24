@@ -1,4 +1,4 @@
-import { availableChapters } from './available-chapters.mjs';
+import { availableDocuments, documentPath } from './reader-documents.mjs';
 import { figurePaths, sourceFigureLabels } from './figure-paths.mjs';
 import { sourceEdition } from './edition-source.mjs';
 import { withBase } from './site-path.mjs';
@@ -9,10 +9,21 @@ const originalSite = 'https://bojieli.github.io/ai-agent-book';
 export function bookMarkdown({ base = '/' } = {}) {
   return (tree, file) => {
     const { directory, suffix, locale } = sourceEdition(file.path);
-    if (tree.children[0]?.type === 'heading' && tree.children[0].depth === 1) {
-      tree.children.shift();
+    // A translation credit may precede the title as an HTML comment.
+    const first = tree.children.findIndex(
+      (node) => !(node.type === 'html' && /^(?:\s*<!--[\s\S]*?-->)+\s*$/.test(node.value)),
+    );
+    if (tree.children[first]?.type === 'heading' && tree.children[first].depth === 1) {
+      tree.children.splice(first, 1);
     }
     const walk = (node) => {
+      // Pandoc's unnumbered heading attribute belongs to print metadata, not
+      // visible prose or a web fragment (introduction and afterword use it).
+      if (node.type === 'heading') {
+        const last = node.children?.at(-1);
+        if (last?.type === 'text')
+          last.value = last.value.replace(/\s*\{\.unnumbered\}\s*$/, '');
+      }
       // Pandoc permits display equations with both $$ delimiters on one line.
       // remark-math parses those as inline math; restore display layout when
       // the expression occupies its own paragraph, preserving source Markdown.
@@ -226,13 +237,13 @@ export function bookMarkdown({ base = '/' } = {}) {
         node.type === 'link' &&
         !/^(?:[a-z][a-z\d+.-]*:|#|\/)/i.test(node.url)
       ) {
-        const chapterLink = node.url.match(
-          /^chapter(\d+)(?:\.[a-z]+)?\.md(?=#|$)/,
+        const documentLink = node.url.match(
+          /^(chapter\d+|introduction|afterword)(?:\.[a-z]+)?\.md(?=[#?]|$)/,
         );
-        if (chapterLink && availableChapters.includes(Number(chapterLink[1]))) {
+        if (documentLink && availableDocuments.includes(documentLink[1])) {
           node.url = node.url.replace(
-            chapterLink[0],
-            withBase(`/${directory}/chapter${chapterLink[1]}${suffix}/`, base),
+            documentLink[0],
+            withBase(documentPath({ directory, suffix }, documentLink[1]), base),
           );
         } else {
           const resolved = new URL(node.url, `${originalSite}/${directory}/`);

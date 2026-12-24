@@ -24,7 +24,9 @@ on:
       - 'book-hu/**'
       - 'book-he/**'
       - 'book-ptbr/**'
+      - 'book-mn/**'
       - 'build_epub.sh'
+      - 'scripts/kindle_epub_patcher.py'
       - 'epub.css'
       - 'epub_external_links.lua'
       - 'flatten_epub_toc.py'
@@ -54,6 +56,7 @@ on:
           - ar
           - he
           - ptbr
+          - mn
 
 permissions:
   contents: write
@@ -87,7 +90,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Fonts
-          key: fonts-${{ runner.os }}-${{ runner.arch }}-v4-${{ hashFiles('.github/scripts/install_apple_fonts.sh') }}
+          key: fonts-${{ runner.os }}-${{ runner.arch }}-v5-${{ hashFiles('.github/scripts/install_apple_fonts.sh') }}
 
       # The MacTeX tree is installed by a root pkg into /usr/local/texlive, so it
       # can't be extracted straight back as the runner user. Cache a tarball
@@ -137,7 +140,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install --cask font-dejavu font-noto-sans-cjk-sc font-noto-sans-cjk-tc font-noto-serif-tamil font-amiri font-noto-naskh-arabic font-noto-sans-arabic
+          brew install --cask font-dejavu font-noto-sans-cjk-sc font-noto-sans-cjk-tc font-noto-serif-tamil font-noto-sans-tamil font-noto-sans-hebrew font-amiri font-noto-naskh-arabic font-noto-sans-arabic
           brew install --cask font-noto-sans-cjk-jp || true
           brew install --cask font-noto-serif-cjk-jp || brew install --cask font-noto-serif-cjk || true
           brew install --cask font-noto-sans-cjk-kr
@@ -150,6 +153,15 @@ jobs:
       # another CJK font in SVG figures; the fontconfig backend picks them up.
       - name: Refresh font cache
         run: fc-cache -f
+
+      # The CJK editions outline figure text before pandoc converts each figure
+      # (scripts/i18n/outline_svg.py); it needs fontTools, which the runner's
+      # Homebrew Python does not ship and will not pip-install into.
+      - name: Set up figure tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/figure-tools"
+          "$RUNNER_TEMP/figure-tools/bin/python" -m pip install --quiet fonttools
+          echo "BOOK_PYTHON=$RUNNER_TEMP/figure-tools/bin/python" >> "$GITHUB_ENV"
 
       # Each language is built in its own background job so the XeLaTeX
       # passes run concurrently instead of back-to-back. Output is captured per
@@ -165,7 +177,7 @@ jobs:
         run: |
           set -u
           if [ "$GITHUB_REF" = "refs/heads/main" ] || [ "$EDITION" = "all" ]; then
-            main="book book-zhtw book-en book-es book-id book-ru book-vi book-ta book-ar book-tr book-ko book-hu book-he book-ptbr"
+            main="book book-zhtw book-en book-es book-id book-ru book-vi book-ta book-ar book-tr book-ko book-hu book-he book-ptbr book-mn"
             optional="book-ja"
           else
             # workflow_dispatch on a feature branch is a focused edition
@@ -186,6 +198,7 @@ jobs:
               ar) main="book-ar" ;;
               he) main="book-he" ;;
               ptbr) main="book-ptbr" ;;
+              mn) main="book-mn" ;;
               *) echo "::error::Unsupported edition: $EDITION"; exit 2 ;;
             esac
             optional=""
@@ -213,19 +226,43 @@ jobs:
           done
           exit $fail
 
-      - name: Verify Chinese figure fonts
-        if: github.ref == 'refs/heads/main'
+      - name: Verify Chinese review typography
+        if: inputs.edition == 'zh-CN' || github.ref == 'refs/heads/main'
         run: |
-          python3 .github/scripts/verify_pdf_fonts.py \
-            "book/深入理解-AI-Agent-李博杰-v2.0.pdf" \
-            "book-zhtw/深入理解-AI-Agent-李博杰-v2.0-zhtw.pdf"
+          cd book
+          python3 check_build_fonts.py
+          pdffonts 深入理解-AI-Agent-李博杰-v3.0.pdf > /tmp/zh-fonts.txt
+          grep -q Songti /tmp/zh-fonts.txt
+          grep -q SourceHanSans /tmp/zh-fonts.txt
+
+      - name: Verify traditional Chinese figure fonts
+        if: inputs.edition == 'zh-TW' || github.ref == 'refs/heads/main'
+        run: python3 .github/scripts/verify_pdf_fonts.py "book-zhtw/深入理解-AI-Agent-李博杰-v3.0-zhtw.pdf" --outlined-dir book-zhtw/build/outlined/images/revised
+
+      - name: Install Chinese reader-copy renderer
+        if: github.ref == 'refs/heads/main' || inputs.edition == 'all' || inputs.edition == 'zh-CN'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/epub-renderer"
+          "$RUNNER_TEMP/epub-renderer/bin/python" -m pip install lxml playwright
+          "$RUNNER_TEMP/epub-renderer/bin/python" -m playwright install chromium
+          echo "$RUNNER_TEMP/epub-renderer/bin" >> "$GITHUB_PATH"
+
+      - name: Install Chinese reader-copy renderer
+        if: github.ref == 'refs/heads/main' || inputs.edition == 'all' || inputs.edition == 'zh-CN'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/epub-renderer"
+          "$RUNNER_TEMP/epub-renderer/bin/python" -m pip install lxml playwright
+          "$RUNNER_TEMP/epub-renderer/bin/python" -m playwright install chromium
+          echo "$RUNNER_TEMP/epub-renderer/bin" >> "$GITHUB_PATH"
 
       - name: Build EPUBs
         env:
           EDITION: ${{ inputs.edition || 'all' }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/main" ] || [ "$EDITION" = "all" ]; then
-            ./build_epub.sh all
+            ./build_epub.sh all --with-reader-copy
+          elif [ "$EDITION" = "zh-CN" ]; then
+            ./build_epub.sh zh-CN --with-reader-copy
           else
             ./build_epub.sh "$EDITION"
           fi
@@ -236,9 +273,8 @@ jobs:
         continue-on-error: true
         run: ./build_epub.sh ja
 
-      - name: Build Arabic EPUB (WIP, non-fatal)
+      - name: Build and validate Arabic EPUB
         if: github.ref == 'refs/heads/main'
-        continue-on-error: true
         run: ./build_epub.sh ar
 
       - name: Upload verification artifacts
@@ -258,36 +294,39 @@ jobs:
         run: |
           set -e
           out="$(mktemp -d)"
-          cp "book/深入理解-AI-Agent-李博杰-v2.0.pdf"              "$out/AI-Agents-in-Depth-zh-CN.pdf"
-          cp "book-zhtw/深入理解-AI-Agent-李博杰-v2.0-zhtw.pdf"   "$out/AI-Agents-in-Depth-zh-TW.pdf"
-          cp book-en/AI-Agents-in-Depth-Bojie-Li-v2.0.pdf        "$out/AI-Agents-in-Depth-en.pdf"
-          cp book-es/AI-Agents-en-Profundidad-Bojie-Li-v2.0-es.pdf "$out/AI-Agents-in-Depth-es.pdf"
-          cp book-id/AI-Agents-in-Depth-Bojie-Li-v2.0-id.pdf     "$out/AI-Agents-in-Depth-id.pdf"
-          cp book-ru/AI-Agents-in-Depth-v2.0-ru.pdf              "$out/AI-Agents-in-Depth-ru.pdf"
-          cp book-ta/AI-Agents-in-Depth-Bojie-Li-v2.0-ta.pdf     "$out/AI-Agents-in-Depth-ta.pdf"
-          cp book-vi/AI-Agents-in-Depth-Bojie-Li-v2.0-vi.pdf     "$out/AI-Agents-in-Depth-vi.pdf"
-          cp book-ar/AI-Agents-in-Depth-v2.0-ar.pdf               "$out/AI-Agents-in-Depth-ar.pdf"
-          cp book-tr/AI-Agents-in-Depth-Bojie-Li-v2.0-tr.pdf      "$out/AI-Agents-in-Depth-tr.pdf"
-          cp book-ko/AI-Agents-in-Depth-v2.0-ko.pdf                "$out/AI-Agents-in-Depth-ko.pdf"
-          cp book-hu/AI-Agents-in-Depth-v2.0-hu.pdf                "$out/AI-Agents-in-Depth-hu.pdf"
-          cp book-he/AI-Agents-in-Depth-v2.0-he.pdf                "$out/AI-Agents-in-Depth-he.pdf"
-          cp book-ptbr/AI-Agents-in-Depth-v2.0-ptbr.pdf            "$out/AI-Agents-in-Depth-ptbr.pdf"
-          cp "book/深入理解-AI-Agent-李博杰-v2.0.epub"             "$out/AI-Agents-in-Depth-zh-CN.epub"
-          cp "book-zhtw/深入理解-AI-Agent-李博杰-v2.0-zhtw.epub"   "$out/AI-Agents-in-Depth-zh-TW.epub"
-          cp book-en/AI-Agents-in-Depth-Bojie-Li-v2.0.epub       "$out/AI-Agents-in-Depth-en.epub"
-          cp book-es/AI-Agents-en-Profundidad-Bojie-Li-v2.0-es.epub "$out/AI-Agents-in-Depth-es.epub"
-          cp book-id/AI-Agents-in-Depth-Bojie-Li-v2.0-id.epub    "$out/AI-Agents-in-Depth-id.epub"
-          cp book-ru/AI-Agents-in-Depth-v2.0-ru.epub             "$out/AI-Agents-in-Depth-ru.epub"
-          cp book-ta/AI-Agents-in-Depth-Bojie-Li-v2.0-ta.epub    "$out/AI-Agents-in-Depth-ta.epub"
-          cp book-vi/AI-Agents-in-Depth-Bojie-Li-v2.0-vi.epub    "$out/AI-Agents-in-Depth-vi.epub"
-          cp book-tr/AI-Agents-in-Depth-Bojie-Li-v2.0-tr.epub    "$out/AI-Agents-in-Depth-tr.epub"
-          cp book-ko/AI-Agents-in-Depth-v2.0-ko.epub               "$out/AI-Agents-in-Depth-ko.epub"
-          cp book-hu/AI-Agents-in-Depth-v2.0-hu.epub               "$out/AI-Agents-in-Depth-hu.epub"
-          cp book-he/AI-Agents-in-Depth-v2.0-he.epub               "$out/AI-Agents-in-Depth-he.epub"
-          cp book-ptbr/AI-Agents-in-Depth-v2.0-ptbr.epub            "$out/AI-Agents-in-Depth-ptbr.epub"
-          # WIP: ja artifacts and the Arabic EPUB are copied only if their
+          cp "book/深入理解-AI-Agent-李博杰-v3.0.pdf"              "$out/AI-Agents-in-Depth-zh-CN.pdf"
+          cp "book-zhtw/深入理解-AI-Agent-李博杰-v3.0-zhtw.pdf"   "$out/AI-Agents-in-Depth-zh-TW.pdf"
+          cp book-en/AI-Agents-in-Depth-Bojie-Li-v3.0.pdf        "$out/AI-Agents-in-Depth-en.pdf"
+          cp book-es/AI-Agents-en-Profundidad-Bojie-Li-v3.0-es.pdf "$out/AI-Agents-in-Depth-es.pdf"
+          cp book-id/AI-Agents-in-Depth-Bojie-Li-v3.0-id.pdf     "$out/AI-Agents-in-Depth-id.pdf"
+          cp book-ru/AI-Agents-in-Depth-v3.0-ru.pdf              "$out/AI-Agents-in-Depth-ru.pdf"
+          cp book-ta/AI-Agents-in-Depth-Bojie-Li-v3.0-ta.pdf     "$out/AI-Agents-in-Depth-ta.pdf"
+          cp book-vi/AI-Agents-in-Depth-Bojie-Li-v3.0-vi.pdf     "$out/AI-Agents-in-Depth-vi.pdf"
+          cp book-ar/AI-Agents-in-Depth-v3.0-ar.pdf               "$out/AI-Agents-in-Depth-ar.pdf"
+          cp book-tr/AI-Agents-in-Depth-Bojie-Li-v3.0-tr.pdf      "$out/AI-Agents-in-Depth-tr.pdf"
+          cp book-ko/AI-Agents-in-Depth-v3.0-ko.pdf                "$out/AI-Agents-in-Depth-ko.pdf"
+          cp book-hu/AI-Agents-in-Depth-v3.0-hu.pdf                "$out/AI-Agents-in-Depth-hu.pdf"
+          cp book-he/AI-Agents-in-Depth-v3.0-he.pdf                "$out/AI-Agents-in-Depth-he.pdf"
+          cp book-ptbr/AI-Agents-in-Depth-v3.0-ptbr.pdf            "$out/AI-Agents-in-Depth-ptbr.pdf"
+          cp "book/深入理解-AI-Agent-李博杰-v3.0.epub"             "$out/AI-Agents-in-Depth-zh-CN.epub"
+          cp "book/深入理解-AI-Agent-李博杰-v3.0-kindle.epub" "$out/AI-Agents-in-Depth-zh-CN-kindle.epub"
+          cp "book-zhtw/深入理解-AI-Agent-李博杰-v3.0-zhtw.epub"   "$out/AI-Agents-in-Depth-zh-TW.epub"
+          cp book-en/AI-Agents-in-Depth-Bojie-Li-v3.0.epub       "$out/AI-Agents-in-Depth-en.epub"
+          cp book-es/AI-Agents-en-Profundidad-Bojie-Li-v3.0-es.epub "$out/AI-Agents-in-Depth-es.epub"
+          cp book-id/AI-Agents-in-Depth-Bojie-Li-v3.0-id.epub    "$out/AI-Agents-in-Depth-id.epub"
+          cp book-ru/AI-Agents-in-Depth-v3.0-ru.epub             "$out/AI-Agents-in-Depth-ru.epub"
+          cp book-ta/AI-Agents-in-Depth-Bojie-Li-v3.0-ta.epub    "$out/AI-Agents-in-Depth-ta.epub"
+          cp book-vi/AI-Agents-in-Depth-Bojie-Li-v3.0-vi.epub    "$out/AI-Agents-in-Depth-vi.epub"
+          cp book-tr/AI-Agents-in-Depth-Bojie-Li-v3.0-tr.epub    "$out/AI-Agents-in-Depth-tr.epub"
+          cp book-ko/AI-Agents-in-Depth-v3.0-ko.epub               "$out/AI-Agents-in-Depth-ko.epub"
+          cp book-hu/AI-Agents-in-Depth-v3.0-hu.epub               "$out/AI-Agents-in-Depth-hu.epub"
+          cp book-he/AI-Agents-in-Depth-v3.0-he.epub               "$out/AI-Agents-in-Depth-he.epub"
+          cp book-ptbr/AI-Agents-in-Depth-v3.0-ptbr.epub            "$out/AI-Agents-in-Depth-ptbr.epub"
+          cp book-ar/AI-Agents-in-Depth-v3.0-ar.epub              "$out/AI-Agents-in-Depth-ar.epub"
+          # WIP: ja artifacts are copied only if their
           # non-fatal builds produced them.
-          cp book-ja/AI-Agents-in-Depth-Bojie-Li-v2.0-ja.pdf     "$out/AI-Agents-in-Depth-ja.pdf"  || echo "ja PDF not built yet (WIP) — skipping"
-          cp book-ja/AI-Agents-in-Depth-Bojie-Li-v2.0-ja.epub    "$out/AI-Agents-in-Depth-ja.epub" || echo "ja EPUB not built yet (WIP) — skipping"
-          cp book-ar/AI-Agents-in-Depth-v2.0-ar.epub              "$out/AI-Agents-in-Depth-ar.epub" || echo "ar EPUB not built yet (WIP) — skipping"
+          cp book-ja/AI-Agents-in-Depth-Bojie-Li-v3.0-ja.pdf     "$out/AI-Agents-in-Depth-ja.pdf"  || echo "ja PDF not built yet (WIP) — skipping"
+          cp book-ja/AI-Agents-in-Depth-Bojie-Li-v3.0-ja.epub    "$out/AI-Agents-in-Depth-ja.epub" || echo "ja EPUB not built yet (WIP) — skipping"
+          cp book-mn/AI-Agents-in-Depth-Bojie-Li-v3.0-mn.pdf "$out/AI-Agents-in-Depth-mn.pdf"
+          cp book-mn/AI-Agents-in-Depth-Bojie-Li-v3.0-mn.epub "$out/AI-Agents-in-Depth-mn.epub"
           gh release upload latest "$out"/* --clobber --repo "${{ github.repository }}"

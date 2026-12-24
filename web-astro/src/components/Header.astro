@@ -2,17 +2,19 @@
 import { translator, editions, locales, type Locale } from '../lib/i18n';
 import Icon from './Icon.astro';
 import { withBase } from '../lib/site-path.mjs';
+import { documentPath } from '../lib/reader-documents.mjs';
 import machineTranslation from '../lib/machine-translation.json';
 import { repo } from '../lib/book';
 const {
   reader = false,
   locale = 'en',
-  chapterNumber = 1,
+  document = 'chapter1',
 } = Astro.props as {
   reader?: boolean;
-  chapterNumber?: number;
+  document?: string;
   locale?: Locale;
 };
+const chapterNumber = /^chapter\d+$/.test(document) ? Number(document.slice(7)) : undefined;
 const t = translator(locale);
 const edition = editions[locale];
 ---
@@ -30,17 +32,29 @@ const edition = editions[locale];
     >
     <nav class="header-nav" aria-label={t('Main navigation')}>
       <a href={`${edition.home}#contents`}>{t('The book')}</a>
-      <a class="desktop-link" href={`${repo}/tree/main/chapter${chapterNumber}`}
+      {chapterNumber && <a class="desktop-link" href={`${repo}/tree/main/chapter${chapterNumber}`}
         >{t('Experiments')} <Icon name="external" size={15} /></a
-      >
+      >}
       <a href={repo}>GitHub <Icon name="external" size={15} /></a>
     </nav>
     <div class="header-tools">
       <details class="language-picker">
         <summary aria-label={t('Language')} title={edition.name}
-          ><span aria-hidden="true">◎</span>
+          ><span class="language-mark" aria-hidden="true"
+            ><Icon name="languages" size={15} /></span
+          >
           <span class="current-language">{edition.name}</span>
-          <span aria-hidden="true">⌄</span></summary
+          <span class="language-chevron" aria-hidden="true">
+            <svg viewBox="0 0 16 10" width="11" height="7" aria-hidden="true">
+              <path
+                d="M1.4 1.4 8 8.2 14.6 1.4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"></path>
+            </svg>
+          </span></summary
         >
         <nav aria-label={t('Language')}>
           {
@@ -49,7 +63,7 @@ const edition = editions[locale];
                 href={
                   reader
                     ? withBase(
-                        `/${editions[language].directory}/chapter${chapterNumber}${editions[language].suffix}/`,
+                        documentPath(editions[language], document),
                       )
                     : editions[language].home
                 }
@@ -72,7 +86,7 @@ const edition = editions[locale];
             machineTranslation.languages.map((language) => (
               <a
                 data-machine-language={language.name}
-                href={`${reader ? withBase(`/book-en/chapter${chapterNumber}/`) : editions.en.home}?translate=${language.locale}`}
+                href={`${reader ? withBase(documentPath(editions.en, document)) : editions.en.home}?translate=${language.locale}`}
                 lang={language.locale}
                 dir={'dir' in language ? language.dir : 'ltr'}
               >

@@ -76,14 +76,135 @@ PROVIDERS: dict[str, Provider] = {
         key_vars=("KRILL_API_KEY",),
         base_url_var="KRILL_BASE_URL",
     ),
+    "api_route": Provider(
+        name="api_route",
+        base_url="https://global.api-route.com/v1",
+        default_model="deepseek-v4-flash",
+        key_vars=("API_ROUTE_API_KEY",),
+        base_url_var="API_ROUTE_BASE_URL",
+    ),
     "atlascloud": Provider(
         name="atlascloud",
         base_url="https://api.atlascloud.ai/v1",
-        default_model="openai/gpt-4.1-mini",
+        default_model="deepseek-ai/deepseek-v4-flash",
         key_vars=("ATLASCLOUD_API_KEY",),
         base_url_var="ATLASCLOUD_BASE_URL",
         # Atlas Cloud serves models from multiple vendors under namespaced ids.
         namespaces_models=True,
+    ),
+    "runcrate": Provider(
+        name="runcrate",
+        base_url="https://api.runcrate.ai/v1",
+        default_model="deepseek-ai/DeepSeek-V4.1-Flash",
+        key_vars=("RUNCRATE_API_KEY",),
+        base_url_var="RUNCRATE_BASE_URL",
+    ),
+    "opper": Provider(
+        name="opper",
+        base_url="https://api.opper.ai/v3/compat",
+        default_model="claude-sonnet-4-6",
+        key_vars=("OPPER_API_KEY",),
+        base_url_var="OPPER_BASE_URL",
+        # Opper serves many vendors' models under bare ids such as
+        # claude-sonnet-4-6, so ids are sent as given rather than namespaced.
+    ),
+    "uberllm": Provider(
+        name="uberllm",
+        base_url="https://api.martllm.com/v1",
+        default_model="deepseek/deepseek-v4-flash",
+        key_vars=("UBERLLM_API_KEY",),
+        base_url_var="UBERLLM_BASE_URL",
+        # MartLLM serves models from multiple vendors under namespaced ids.
+        namespaces_models=True,
+    ),
+    "cheaperinference": Provider(
+        name="cheaperinference",
+        base_url="https://api.cheaperinference.com/v1",
+        default_model="gpt-5.4-mini",
+        key_vars=("CHEAPERINFERENCE_API_KEY",),
+        base_url_var="CHEAPERINFERENCE_BASE_URL",
+    ),
+    "worldrouter": Provider(
+        name="worldrouter",
+        base_url="https://inference-api.worldrouter.ai/v1",
+        default_model="deepseek-v4-flash",
+        key_vars=("WORLDROUTER_API_KEY",),
+        base_url_var="WORLDROUTER_BASE_URL",
+        # WorldRouter serves many vendors' models under bare ids such as
+        # claude-sonnet-5-5, so ids are sent as given rather than namespaced.
+    ),
+    "onomeo": Provider(
+        name="onomeo",
+        base_url="https://onomeo.com/v1",
+        default_model="deepseek-v4.1-flash",
+        key_vars=("ONOMEO_API_KEY",),
+        base_url_var="ONOMEO_BASE_URL",
+        # onomeo serves many vendors' models under bare ids such as
+        # claude-sonnet-5.5, so ids are sent as given rather than namespaced.
+    ),
+    "teamorouter": Provider(
+        name="teamorouter",
+        base_url="https://api.teamorouter.com/v1",
+        default_model="deepseek-v4-flash",
+        key_vars=("TEAMOROUTER_API_KEY",),
+        base_url_var="TEAMOROUTER_BASE_URL",
+        # TeamoRouter serves many vendors' models under bare ids such as
+        # claude-sonnet-5-5, so ids are sent as given rather than namespaced.
+    ),
+    "straitly": Provider(
+        name="straitly",
+        base_url="https://api.straitly.ai/v1",
+        default_model="deepseek/deepseek-v4-1-flash-1017",
+        key_vars=("STRAITLY_API_KEY",),
+        base_url_var="STRAITLY_BASE_URL",
+        # Straitly serves models under both bare ids (e.g. claude-sonnet-5-5)
+        # and vendor-prefixed ids (e.g. deepseek/deepseek-v4-1-flash-1017), so
+        # ids are sent as given rather than rewritten.
+    ),
+    "llmtr": Provider(
+        name="llmtr",
+        base_url="https://llmtr.com/v1",
+        default_model="qwen/qwen3.8-flash",
+        key_vars=("LLMTR_API_KEY",),
+        base_url_var="LLMTR_BASE_URL",
+        # LLMTR serves models under vendor-prefixed ids (e.g. qwen/qwen3.8-flash),
+        # so ids are sent as given rather than rewritten.
+    ),
+    "morse": Provider(
+        name="morse",
+        base_url="https://inference.trymorse.ai/v1",
+        default_model="deepseek/deepseek-v4.1-flash",
+        key_vars=("MORSE_API_KEY",),
+        base_url_var="MORSE_BASE_URL",
+        # Morse serves open-weight models under vendor-prefixed ids (e.g.
+        # deepseek/deepseek-v4.1-flash), so ids are sent as given rather than
+        # rewritten.
+    ),
+    "impact_relay": Provider(
+        name="impact_relay",
+        base_url="https://api.impact-relay.com/v1",
+        default_model="deepseek-v4.1-flash-free",
+        key_vars=("IMPACT_RELAY_API_KEY",),
+        base_url_var="IMPACT_RELAY_BASE_URL",
+        # Impact Relay serves many vendors' models under bare ids such as
+        # claude-sonnet-5-5, so ids are sent as given rather than namespaced.
+    ),
+    "topxai": Provider(
+        name="topxai",
+        base_url="https://api.topxai.xyz/v1",
+        default_model="topx-pip",
+        key_vars=("TOPXAI_API_KEY",),
+        base_url_var="TOPXAI_BASE_URL",
+        # TopxAI serves its own topx-* model ids, so ids are sent as given.
+    ),
+    "lunomi": Provider(
+        name="lunomi",
+        base_url="https://api.lunomi.io/v1",
+        default_model="deepseek-v4.1-flash-uncensored",
+        key_vars=("LUNOMI_API_KEY",),
+        base_url_var="LUNOMI_BASE_URL",
+        # Lunomi serves open-weight models under bare ids such as
+        # deepseek-v4.1-flash-uncensored, so ids are sent as given.
     ),
     "openrouter": Provider(
         name="openrouter",
@@ -122,6 +243,7 @@ PROVIDERS: dict[str, Provider] = {
 
 # Provider names used interchangeably in the chapters, mapped to canonical ones.
 _ALIASES = {
+    "api-route": "api_route",
     "moonshot": "kimi",
     "ark": "doubao",
     "google": "gemini",
